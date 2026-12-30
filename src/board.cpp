@@ -2,7 +2,6 @@
 
 #include <Arduino.h>
 #include <Wire.h>
-#include <esp_intr_alloc.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_rgb.h>
 #include <esp_timer.h>
@@ -12,17 +11,35 @@ static const int BL = 2, SDA_ = 19, SCL_ = 20, TOUCH_RST = 38, BOOT = 0;
 static const bool FLIP = false;                   // true: roda 180 graus, se a imagem ficar de pernas para o ar
 static esp_lcd_panel_handle_t panel;
 
-// As bibliotecas do Arduino registam as interrupções do ecrã como podendo correr enquanto se grava na flash.
-// Não podem: a imagem está na PSRAM, que nesse momento não se lê, e a placa reiniciava (Wi-Fi, definições, Update).
-// Sem ESP_INTR_FLAG_IRAM, esperam pelo fim de cada gravação; o driver volta a alinhar a imagem na seguinte.
-// O linker troca a função original por esta: -Wl,--wrap=esp_intr_alloc_intrstatus no platformio.ini.
-static bool screenIsr = false;
-extern "C" esp_err_t __real_esp_intr_alloc_intrstatus(int, int, uint32_t, uint32_t, intr_handler_t, void *, intr_handle_t *);
-extern "C" esp_err_t __wrap_esp_intr_alloc_intrstatus(int src, int flags, uint32_t reg, uint32_t mask, intr_handler_t fn, void *arg,
-                                                      intr_handle_t *out) {
-  if (screenIsr) flags &= ~ESP_INTR_FLAG_IRAM;
-  return __real_esp_intr_alloc_intrstatus(src, flags, reg, mask, fn, arg, out);
+// ---- vigia do ecrã ----
+// O ecrã lê de dois blocos de 10 linhas, que o driver enche à vez em interrupção. Se ficar um bloco atrasado,
+// aparecem restos do texto umas linhas abaixo e a contagem do driver não o nota. Aqui mede-se, em cada imagem,
+// o tempo entre o último bloco cheio e o fim do VSYNC: em passo certo são 32 linhas, atrasado são 22.
+static const int H_FP = 20, H_PW = 4, H_BP = 40, V_FP = 8, V_PW = 4, V_BP = 8, MHZ = 16;
+static const int LINE_NS = (800 + H_FP + H_PW + H_BP) * 1000 / MHZ;            // 54 us
+static volatile uint32_t filledAt = 0, slips = 0;
+static volatile bool slipped = false;
+static IRAM_ATTR bool onFilled(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t *, void *) {
+  filledAt = uint32_t(esp_timer_get_time()) | 1;
+  return false;
 }
+static IRAM_ATTR bool onVsync(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t *, void *) {
+  uint32_t t = filledAt;
+  if (t) {
+    uint32_t dt = uint32_t(esp_timer_get_time()) - t;
+    if (dt < uint32_t(27 * LINE_NS / 1000) || dt > uint32_t(37 * LINE_NS / 1000)) slipped = true;
+  }
+  return false;
+}
+void boardTick() {
+  static uint32_t last = 0;
+  if (!slipped || millis() - last < 60) return;    // no máximo de duas em duas imagens
+  last = millis();
+  slipped = false;
+  slips = slips + 1;
+  esp_lcd_rgb_panel_restart(panel);                // recomeça entre duas imagens
+}
+uint32_t boardSlips() { return slips; }
 
 static uint8_t gt = 0;
 static int maxX = 800, maxY = 480;               // escala do toque, lida do GT911
@@ -47,15 +64,15 @@ bool boardBegin() {
 
   esp_lcd_rgb_panel_config_t c = {};
   c.clk_src = LCD_CLK_SRC_DEFAULT;
-  c.timings.pclk_hz = 16000000;
+  c.timings.pclk_hz = MHZ * 1000000;
   c.timings.h_res = 800;
   c.timings.v_res = 480;
-  c.timings.hsync_pulse_width = 4;
-  c.timings.hsync_back_porch = 8;
-  c.timings.hsync_front_porch = 8;
-  c.timings.vsync_pulse_width = 4;
-  c.timings.vsync_back_porch = 8;
-  c.timings.vsync_front_porch = 8;
+  c.timings.hsync_pulse_width = H_PW;
+  c.timings.hsync_back_porch = H_BP;
+  c.timings.hsync_front_porch = H_FP;
+  c.timings.vsync_pulse_width = V_PW;
+  c.timings.vsync_back_porch = V_BP;
+  c.timings.vsync_front_porch = V_FP;
   c.timings.flags.pclk_active_neg = 1;
   c.data_width = 16;
   c.bits_per_pixel = 16;
@@ -70,25 +87,18 @@ bool boardBegin() {
   const int d[16] = {8, 3, 46, 9, 1, 5, 6, 7, 15, 16, 4, 45, 48, 47, 21, 14};  // B0-4, G0-5, R0-4
   for (int i = 0; i < 16; i++) c.data_gpio_nums[i] = d[i];
   c.flags.fb_in_psram = 1;
-  screenIsr = true;
-  bool ok = esp_lcd_new_rgb_panel(&c, &panel) == ESP_OK && esp_lcd_panel_reset(panel) == ESP_OK && esp_lcd_panel_init(panel) == ESP_OK;
-  screenIsr = false;
-  if (!ok) return false;
+  esp_lcd_rgb_panel_event_callbacks_t cb = {};
+  cb.on_frame_buf_complete = onFilled;
+  cb.on_vsync = onVsync;
+  if (esp_lcd_new_rgb_panel(&c, &panel) != ESP_OK || esp_lcd_rgb_panel_register_event_callbacks(panel, &cb, nullptr) != ESP_OK) return false;
+  if (esp_lcd_panel_reset(panel) != ESP_OK || esp_lcd_panel_init(panel) != ESP_OK) return false;
   if (FLIP) esp_lcd_panel_mirror(panel, true, true);
-
-  // Depois de uma gravação na flash, o driver pode ficar um bloco de 10 linhas atrasado sem dar por isso, e
-  // aparecem restos do texto umas linhas abaixo. Recomeçar o envio, entre duas imagens, repõe o passo certo.
-  esp_timer_create_args_t a = {};
-  a.callback = [](void *) { esp_lcd_rgb_panel_restart(panel); };
-  a.name = "alinha";
-  esp_timer_handle_t t;
-  if (esp_timer_create(&a, &t) == ESP_OK) esp_timer_start_periodic(t, 200000);
 
   pinMode(TOUCH_RST, OUTPUT);
   digitalWrite(TOUCH_RST, LOW);
   delay(20);
   digitalWrite(TOUCH_RST, HIGH);
-  delay(100);
+  delay(250);                                    // o ST7262 pede 250 ms de sinal antes de acender a luz
   Wire.begin(SDA_, SCL_, 400000);
   for (uint8_t a : {0x5D, 0x14}) {
     Wire.beginTransmission(a);

@@ -2,7 +2,7 @@
 name: firmware
 on:
   push:
-    branches: [main]
+    branches: [main, teste]
   workflow_dispatch:
 permissions:
   contents: write
@@ -19,11 +19,24 @@ jobs:
         run: |
           echo "#define UPDATE_REPO \"$GITHUB_REPOSITORY\"" > src/repo.h
           pio run
-      - name: Confirmar que a troca das interrupções do ecrã ficou ativa
+      - name: Confirmar que as definições do ecrã ficaram ativas
         run: |
-          nm=$(find ~/.platformio/packages -name 'xtensa-esp32s3-elf-nm' | head -1)
-          "$nm" .pio/build/moldura/firmware.elf | grep -w __wrap_esp_intr_alloc_intrstatus
+          h=$(find ~/.platformio/packages/framework-arduinoespressif32-libs/esp32s3 -name sdkconfig.h)
+          echo "$h"
+          grep -hE 'XIP_FROM_PSRAM|SPIRAM_FETCH|SPIRAM_RODATA|DATA_CACHE|LCD_RGB|GDMA|ROLLBACK' $h
+          for x in SPIRAM_FETCH_INSTRUCTIONS SPIRAM_RODATA ESP32S3_DATA_CACHE_LINE_64B LCD_RGB_ISR_IRAM_SAFE BOOTLOADER_APP_ROLLBACK_ENABLE; do
+            grep -qhE "CONFIG_$x 1" $h || { echo "Falta $x"; exit 1; }
+          done
+          if grep -qh "CONFIG_LCD_RGB_RESTART_IN_VSYNC 1" $h; then echo "RESTART_IN_VSYNC continua ligado"; exit 1; fi
+          ls -l .pio/build/moldura/*.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: |
+            .pio/build/moldura/firmware.bin
+            .pio/build/moldura/firmware.elf
       - name: Publicar, se o número da versão for novo
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

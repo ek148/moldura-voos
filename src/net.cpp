@@ -532,6 +532,7 @@ static void task(void *) {
     if (tracker.hasToken) i += "\nCréditos gastos este mês: " + std::to_string(tracker.credits) + " de " + std::to_string(tracker.cfg.monthlyCredits) + ".";
     i += tracker.hasToken ? "\nPosições: Flightradar24." : "\nPosições: adsb.lol (ODbL).";
     if (tracker.apiError) i += " Último erro: " + (tracker.apiError > 0 ? std::to_string(tracker.apiError) : std::string("de rede")) + ".";
+    if (boardSlips()) i += " Ecrã acertado " + std::to_string(boardSlips()) + " vezes.";
     { Lock l; shown = v; info = i; }
   }
 }

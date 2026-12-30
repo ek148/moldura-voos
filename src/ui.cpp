@@ -405,6 +405,7 @@ static bool dutyFirst(const View &v, const Flight &f, bool has, ts_t now) {
 }
 static void homeTick() {
   if (lastDraw && int32_t(lv_tick_get() - lastDraw) < 1000) return;
+  bool fresh = !lastDraw;                          // ecrã acabado de construir
   lastDraw = lv_tick_get();
   ts_t now = D->now();
   View v = D->view();
@@ -476,9 +477,17 @@ static void homeTick() {
   lv_obj_update_layout(hFoot);
   lv_obj_set_y(hFoot, H - 24 - lv_obj_get_height(hFoot));
 
-  map.draw(v, now, T);
-  lv_image_set_src(hMap, &mapImg);
-  lv_obj_invalidate(hMap);
+  // o mapa é o desenho mais pesado: só se refaz quando muda alguma coisa, ou de 10 em 10 segundos
+  static uint32_t mapAt;
+  static std::string mapKey;
+  std::string mk = std::to_string(int(v.phase)) + f.num + std::to_string(v.pos.ts) + (night ? "n" : "d");
+  if (fresh || mk != mapKey || lv_tick_elaps(mapAt) >= 10000) {
+    mapKey = mk;
+    mapAt = lv_tick_get();
+    map.draw(v, now, T);
+    lv_image_set_src(hMap, &mapImg);
+    lv_obj_invalidate(hMap);
+  }
   LL a, b, at;
   double trk;
   bool route = v.phase != Phase::Idle && airportLL(f.orig, a) && airportLL(f.dest, b);

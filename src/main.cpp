@@ -64,6 +64,7 @@ void loop() {
   button();
   lv_timer_handler();
   uiTick();
+  boardTick();
   if (millis() > 45000) otaConfirm();            // 45 s a trabalhar: a versão nova fica
   delay(5);
 }
