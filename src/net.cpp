@@ -9,6 +9,7 @@
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
 #include <esp_random.h>
+#include <esp_system.h>
 
 #include <atomic>
 #include <functional>
@@ -510,6 +511,16 @@ static void task(void *) {
   }
 }
 
+// Só diz alguma coisa se o último arranque não foi normal
+static const char *lastBoot() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_BROWNOUT: return " Reiniciou por falta de corrente.";
+    case ESP_RST_PANIC: return " Reiniciou por erro do programa.";
+    case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return " Reiniciou por ter bloqueado.";
+    default: return "";
+  }
+}
+
 // ---------- o aparelho, visto pelos ecrãs ----------
 struct Frame : Device {
   ts_t now() override { return clockNow(); }
@@ -607,7 +618,7 @@ struct Frame : Device {
     ESP.restart();
   }
   std::string status() override {
-    std::string s = "Versão " FW_VERSION + std::string(otaRolledBack() ? ". A última atualização falhou e foi desfeita." : ".");
+    std::string s = "Versão " FW_VERSION + std::string(otaRolledBack() ? ". A última atualização falhou e foi desfeita." : ".") + lastBoot();
     Lock l;
     return s + "\n" + info;
   }
