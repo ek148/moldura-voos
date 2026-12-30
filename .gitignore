@@ -1,3 +1,6 @@
 .pio/
 .vscode/
 src/repo.h
+sdkconfig.*
+.dummy/
+managed_components/

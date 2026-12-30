@@ -2,6 +2,8 @@
 #pragma once
 #include <cstdint>
 bool boardBegin();                                // false se o ecrã não arrancar
+void boardTick();                                // chamar no ciclo principal
+uint32_t boardSlips();                           // vezes que o ecrã perdeu o passo e foi acertado
 void boardDraw(int x1, int y1, int x2, int y2, const void *px);  // x2,y2 exclusivos
 bool boardHasTouch();                             // a versão sem toque configura-se só pelo telemóvel
 bool boardTouch(int &x, int &y);
