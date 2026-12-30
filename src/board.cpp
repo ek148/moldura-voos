@@ -2,25 +2,27 @@
 
 #include <Arduino.h>
 #include <Wire.h>
+#include <esp_intr_alloc.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_rgb.h>
-#include <esp_heap_caps.h>
-#include <esp_private/cache_utils.h>
-
-#include <cstring>
 
 // Pinos da JC8048W550, iguais em vários projetos públicos para esta placa
 static const int BL = 2, SDA_ = 19, SCL_ = 20, TOUCH_RST = 38, BOOT = 0;
 static const bool FLIP = false;                   // true: roda 180 graus, se a imagem ficar de pernas para o ar
 static esp_lcd_panel_handle_t panel;
-static uint16_t *frame;                          // a imagem, na PSRAM
 
-// Enche o buffer rápido de onde o ecrã lê, 10 linhas de cada vez. Corre em interrupção.
-// Enquanto a placa grava na flash, a PSRAM não se pode ler: nesse instante repete as linhas anteriores.
-static IRAM_ATTR bool fillLines(esp_lcd_panel_handle_t, void *buf, int px, int len, void *) {
-  if (spi_flash_cache_enabled()) memcpy(buf, frame + px, len);
-  return false;
+// As bibliotecas do Arduino registam as interrupções do ecrã como podendo correr enquanto se grava na flash.
+// Não podem: a imagem está na PSRAM, que nesse momento não se lê, e a placa reiniciava (Wi-Fi, definições, Update).
+// Sem ESP_INTR_FLAG_IRAM, esperam pelo fim de cada gravação; o driver volta a alinhar a imagem na seguinte.
+// O linker troca a função original por esta: -Wl,--wrap=esp_intr_alloc_intrstatus no platformio.ini.
+static bool screenIsr = false;
+extern "C" esp_err_t __real_esp_intr_alloc_intrstatus(int, int, uint32_t, uint32_t, intr_handler_t, void *, intr_handle_t *);
+extern "C" esp_err_t __wrap_esp_intr_alloc_intrstatus(int src, int flags, uint32_t reg, uint32_t mask, intr_handler_t fn, void *arg,
+                                                      intr_handle_t *out) {
+  if (screenIsr) flags &= ~ESP_INTR_FLAG_IRAM;
+  return __real_esp_intr_alloc_intrstatus(src, flags, reg, mask, fn, arg, out);
 }
+
 static uint8_t gt = 0;
 static int maxX = 800, maxY = 480;               // escala do toque, lida do GT911
 
@@ -56,6 +58,7 @@ bool boardBegin() {
   c.timings.flags.pclk_active_neg = 1;
   c.data_width = 16;
   c.bits_per_pixel = 16;
+  c.num_fbs = 1;
   c.bounce_buffer_size_px = 800 * 10;            // sem isto a imagem salta quando há desenho ou Wi-Fi
   c.dma_burst_size = 64;
   c.hsync_gpio_num = 39;
@@ -65,14 +68,12 @@ bool boardBegin() {
   c.disp_gpio_num = -1;
   const int d[16] = {8, 3, 46, 9, 1, 5, 6, 7, 15, 16, 4, 45, 48, 47, 21, 14};  // B0-4, G0-5, R0-4
   for (int i = 0; i < 16; i++) c.data_gpio_nums[i] = d[i];
-  c.flags.no_fb = 1;                             // a imagem é nossa: ver fillLines
-  frame = (uint16_t *)heap_caps_calloc(800 * 480, 2, MALLOC_CAP_SPIRAM);
-  if (!frame) return false;
-  if (esp_lcd_new_rgb_panel(&c, &panel) != ESP_OK) return false;
-  esp_lcd_rgb_panel_event_callbacks_t cb = {};
-  cb.on_bounce_empty = fillLines;
-  if (esp_lcd_rgb_panel_register_event_callbacks(panel, &cb, nullptr) != ESP_OK) return false;
-  if (esp_lcd_panel_reset(panel) != ESP_OK || esp_lcd_panel_init(panel) != ESP_OK) return false;
+  c.flags.fb_in_psram = 1;
+  screenIsr = true;
+  bool ok = esp_lcd_new_rgb_panel(&c, &panel) == ESP_OK && esp_lcd_panel_reset(panel) == ESP_OK && esp_lcd_panel_init(panel) == ESP_OK;
+  screenIsr = false;
+  if (!ok) return false;
+  if (FLIP) esp_lcd_panel_mirror(panel, true, true);
 
   pinMode(TOUCH_RST, OUTPUT);
   digitalWrite(TOUCH_RST, LOW);
@@ -97,14 +98,7 @@ bool boardBegin() {
 bool boardHasTouch() { return gt != 0; }
 bool boardButton() { return digitalRead(BOOT) == LOW; }
 
-void boardDraw(int x1, int y1, int x2, int y2, const void *px) {
-  const uint16_t *s = (const uint16_t *)px;
-  int w = x2 - x1;
-  for (int y = y1; y < y2; y++, s += w) {
-    if (!FLIP) memcpy(frame + y * 800 + x1, s, w * 2);
-    else for (int i = 0; i < w; i++) frame[(479 - y) * 800 + 799 - x1 - i] = s[i];
-  }
-}
+void boardDraw(int x1, int y1, int x2, int y2, const void *px) { esp_lcd_panel_draw_bitmap(panel, x1, y1, x2, y2, px); }
 
 bool boardTouch(int &x, int &y) {
   static bool down = false;

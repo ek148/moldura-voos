@@ -19,12 +19,16 @@ jobs:
         run: |
           echo "#define UPDATE_REPO \"$GITHUB_REPOSITORY\"" > src/repo.h
           pio run
+      - name: Confirmar que a troca das interrupções do ecrã ficou ativa
+        run: |
+          nm=$(find ~/.platformio/packages -name 'xtensa-esp32s3-elf-nm' | head -1)
+          "$nm" .pio/build/moldura/firmware.elf | grep -w __wrap_esp_intr_alloc_intrstatus
       - name: Publicar, se o número da versão for novo
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           v=$(sed -n 's/.*FW_VERSION "\([0-9.]*\)".*/\1/p' src/version.h)
           printf '%s' "$v" > version.txt
-          cp .pio/build/moldura/firmware.bin .
+          cp .pio/build/moldura/firmware.{bin,elf} .
           if gh release view "v$v" >/dev/null 2>&1; then echo "A versão $v já existe"; exit 0; fi
-          gh release create "v$v" firmware.bin version.txt --title "Versão $v" --notes "" --target "$GITHUB_SHA"
+          gh release create "v$v" firmware.bin version.txt firmware.elf --title "Versão $v" --notes "" --target "$GITHUB_SHA"
