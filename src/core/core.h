@@ -51,11 +51,13 @@ class IcsParser {
  public:
   void feed(const char *data, size_t n);
   bool finish(Roster &out);                      // false se não era um calendário completo
+  ts_t since = 0;                                // o que acabou antes disto não se guarda
  private:
   void line(const std::string &l);
   void event();
   std::string cur, desc, summary, start, startP, end, endP, stamp;
   std::vector<std::string> stamps;
+  int nested = 0;                                // dentro de um lembrete (VALARM)
   bool in = false, cancelled = false, sawCal = false, sawEnd = false, cr = false;
   Roster r;
 };

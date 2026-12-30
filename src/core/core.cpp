@@ -147,11 +147,16 @@ void IcsParser::line(const std::string &l) {
   else if (l == "END:VCALENDAR") sawEnd = true;
   else if (l == "BEGIN:VEVENT") {
     in = true;
+    nested = 0;
     cancelled = false;
     for (auto *s : {&desc, &summary, &start, &startP, &end, &endP, &stamp}) s->clear();
   } else if (l == "END:VEVENT") {
     if (in && !cancelled) event();
     in = false;
+  } else if (in && l.compare(0, 6, "BEGIN:") == 0) {
+    nested++;                                    // os lembretes têm descrição própria, que não interessa
+  } else if (in && nested) {
+    if (l.compare(0, 4, "END:") == 0) nested--;
   } else if (in) {
     bool q = false;
     size_t k = 0, name = std::string::npos;
@@ -222,6 +227,7 @@ void IcsParser::event() {
   if (!icsTime(start, startP, s)) return;
   if (!icsTime(end, endP, e)) e = s;
   r.last = std::max(r.last, start.size() == 8 ? e - 1 : e);
+  if (e < since) return;
   Flight f;
   int t1, t2;
   if (flightLine(desc, f, t1, t2)) {

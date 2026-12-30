@@ -102,6 +102,7 @@ struct Online : Services {
     std::string u = activeIcal();
     if (u.empty()) return false;
     IcsParser p;
+    if (clockNow()) p.since = clockNow() - 3 * 86400;
     uint32_t t = millis();
     lastCal = get(u, "", [&](const char *d, int n) { p.feed(d, n); });
     slowCal = millis() - t > 8000;
