@@ -61,7 +61,8 @@ static int getOnce(const std::string &url, const std::string &token, const std::
     if (size) *size = len;
     char buf[1024];
     int n;
-    while ((n = esp_http_client_read(h, buf, sizeof buf)) > 0) if (code == 200) sink(buf, n);
+    // de um reencaminhamento só interessa o endereço novo
+    while ((n = code / 100 == 3 ? 0 : esp_http_client_read(h, buf, sizeof buf)) > 0) if (code == 200) sink(buf, n);
     if (n < 0 || (code == 200 && !esp_http_client_is_complete_data_received(h))) code = 0;
   }
   esp_http_client_close(h);
