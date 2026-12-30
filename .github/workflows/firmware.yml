@@ -21,13 +21,16 @@ jobs:
           pio run
       - name: Confirmar que as definições do ecrã ficaram ativas
         run: |
-          h=$(find ~/.platformio/packages/framework-arduinoespressif32-libs/esp32s3 -name sdkconfig.h)
+          h=~/.platformio/packages/framework-arduinoespressif32-libs/esp32s3/qio_opi/include/sdkconfig.h
           echo "$h"
-          grep -hE 'XIP_FROM_PSRAM|SPIRAM_FETCH|SPIRAM_RODATA|DATA_CACHE|LCD_RGB|GDMA|ROLLBACK' $h
-          for x in SPIRAM_FETCH_INSTRUCTIONS SPIRAM_RODATA ESP32S3_DATA_CACHE_LINE_64B LCD_RGB_ISR_IRAM_SAFE BOOTLOADER_APP_ROLLBACK_ENABLE; do
+          grep -hE 'XIP_FROM_PSRAM|SPIRAM_|DATA_CACHE|LCD_RGB|GDMA|ROLLBACK' $h
+          for x in SPIRAM_MODE_OCT SPIRAM_FETCH_INSTRUCTIONS SPIRAM_RODATA ESP32S3_DATA_CACHE_LINE_64B LCD_RGB_ISR_IRAM_SAFE BOOTLOADER_APP_ROLLBACK_ENABLE; do
             grep -qhE "CONFIG_$x 1" $h || { echo "Falta $x"; exit 1; }
           done
           if grep -qh "CONFIG_LCD_RGB_RESTART_IN_VSYNC 1" $h; then echo "RESTART_IN_VSYNC continua ligado"; exit 1; fi
+          nm=$(find ~/.platformio/packages -name 'xtensa-esp32s3-elf-nm' | head -1)
+          "$nm" .pio/build/moldura/firmware.elf | grep -wE 'mmu_config_psram_text_segment|mmu_config_psram_rodata_segment|gdma_reset|gdma_start|gdma_append|lcd_rgb_panel_eof_handler|esp_lcd_rgb_panel_restart'
+          "$nm" .pio/build/moldura/firmware.elf | grep -qw mmu_config_psram_text_segment
           ls -l .pio/build/moldura/*.bin
       - uses: actions/upload-artifact@v4
         with:
@@ -35,6 +38,8 @@ jobs:
           path: |
             .pio/build/moldura/firmware.bin
             .pio/build/moldura/firmware.elf
+            .pio/build/moldura/firmware.map
+            ~/.platformio/packages/framework-arduinoespressif32-libs/esp32s3/qio_opi/include/sdkconfig.h
       - name: Publicar, se o número da versão for novo
         if: github.ref == 'refs/heads/main'
         env:
