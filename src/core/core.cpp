@@ -330,7 +330,7 @@ void Tracker::poll(ts_t now) {
   Civil c = civil(now);
   if (month != c.y * 12 + c.mo) month = c.y * 12 + c.mo, credits = 0, dirty = true;
 
-  bool found = false;
+  bool found = false, seen = now - prev.ts < 6 * MIN;
   Flight f;
   Pos p;
   if (!hasToken || credits < cfg.monthlyCredits) {
@@ -356,6 +356,8 @@ void Tracker::poll(ts_t now) {
   }
   bool late = !tracking && now > cur.std + 30 * MIN;
   pollNext = now + cfg.pollSeconds * (late ? 2 : 1);
+  // primeira vez que se vê o avião no ar: a segunda leitura, que confirma o sentido, vem logo a seguir
+  if (!found && !tracking && !seen && prev.alt > 0 && prev.gs > 100 && now - prev.ts < 2 * MIN) pollNext = now + 30;
   if (found) update(f, p, now); else noSignal(now);
 }
 

@@ -5,6 +5,7 @@
 #include <esp_intr_alloc.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_rgb.h>
+#include <esp_timer.h>
 
 // Pinos da JC8048W550, iguais em vários projetos públicos para esta placa
 static const int BL = 2, SDA_ = 19, SCL_ = 20, TOUCH_RST = 38, BOOT = 0;
@@ -74,6 +75,14 @@ bool boardBegin() {
   screenIsr = false;
   if (!ok) return false;
   if (FLIP) esp_lcd_panel_mirror(panel, true, true);
+
+  // Depois de uma gravação na flash, o driver pode ficar um bloco de 10 linhas atrasado sem dar por isso, e
+  // aparecem restos do texto umas linhas abaixo. Recomeçar o envio, entre duas imagens, repõe o passo certo.
+  esp_timer_create_args_t a = {};
+  a.callback = [](void *) { esp_lcd_rgb_panel_restart(panel); };
+  a.name = "alinha";
+  esp_timer_handle_t t;
+  if (esp_timer_create(&a, &t) == ESP_OK) esp_timer_start_periodic(t, 200000);
 
   pinMode(TOUCH_RST, OUTPUT);
   digitalWrite(TOUCH_RST, LOW);
