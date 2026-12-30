@@ -1,0 +1,30 @@
+# Compila o programa da moldura e publica-o. As molduras vão buscar a última versão publicada.
+name: firmware
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install platformio
+      - name: Compilar
+        run: |
+          echo "#define UPDATE_REPO \"$GITHUB_REPOSITORY\"" > src/repo.h
+          pio run
+      - name: Publicar, se o número da versão for novo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -n 's/.*FW_VERSION "\([0-9.]*\)".*/\1/p' src/version.h)
+          printf '%s' "$v" > version.txt
+          cp .pio/build/moldura/firmware.bin .
+          if gh release view "v$v" >/dev/null 2>&1; then echo "A versão $v já existe"; exit 0; fi
+          gh release create "v$v" firmware.bin version.txt --title "Versão $v" --notes "" --target "$GITHUB_SHA"
