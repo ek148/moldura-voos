@@ -485,7 +485,8 @@ static void task(void *) {
       prefs.putString("feitos", tracker.save().c_str());
     }
     View v = tracker.view(now);
-    std::string i = (up ? "Ligada a " + std::string(WiFi.SSID().c_str()) + ", " + WiFi.localIP().toString().c_str() : std::string("Sem Wi-Fi"));
+    std::string i = (up ? "Ligada a " + std::string(WiFi.SSID().c_str()) + ", " + WiFi.localIP().toString().c_str() + ", sinal " + (WiFi.RSSI() > -60 ? "forte" : WiFi.RSSI() > -72 ? "médio" : "fraco") +
+                        " (" + std::to_string(int(WiFi.RSSI())) + " dBm)" : std::string("Sem Wi-Fi"));
     i += "\nEscala lida " + (tracker.calOk ? "às " + hhmm(tracker.calOk) + ", " + todo(v, now) : std::string("ainda não")) + ".";
     if (tracker.hasToken) i += "\nCréditos gastos este mês: " + std::to_string(tracker.credits) + " de " + std::to_string(tracker.cfg.monthlyCredits) + ".";
     i += tracker.hasToken ? "\nPosições: Flightradar24." : "\nPosições: adsb.lol (ODbL).";
