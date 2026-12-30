@@ -1,0 +1,45 @@
+# Arranca o programa compilado num simulador do ESP32-S3, para apanhar erros de arranque
+name: arranque
+on:
+  push:
+    branches: [qemu]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  arranque:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: "52847214579"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Simular
+        run: |
+          set -x
+          sudo apt-get install -y -q libsdl2-2.0-0 libslirp0 libpixman-1-0 >/dev/null
+          pip install -q esptool
+          gh run download $RUN -R $GITHUB_REPOSITORY -n firmware -D art
+          find art -type f -exec ls -l {} \;
+          u=$(gh api repos/espressif/qemu/releases --jq '[.[].assets[]|select(.name|test("xtensa.*x86_64-linux-gnu.tar.xz$"))|.browser_download_url][0]')
+          curl -sSL "$u" | tar xJ
+          curl -sSL -o l.zip https://github.com/espressif/esp32-arduino-lib-builder/releases/download/idf-release_v5.4/esp32-arduino-libs-idf-release_v5.4-2f7dcd86-v1.zip
+          unzip -o -q -j l.zip 'esp32-arduino-libs/esp32s3/bin/bootloader_qio_80m.elf'
+          curl -sSL -o gen.py https://raw.githubusercontent.com/espressif/arduino-esp32/3.2.0/tools/gen_esp32part.py
+          python3 -m esptool --chip esp32s3 elf2image --flash_mode dio --flash_freq 80m --flash_size 16MB -o boot.bin bootloader_qio_80m.elf
+          python3 gen.py default_16MB.csv part.bin
+          fw=$(find art -name firmware.bin)
+          python3 - "$fw" <<'P'
+          import sys
+          b=bytearray(b'\xff'*(16<<20))
+          for o,f in((0,'boot.bin'),(0x8000,'part.bin'),(0x10000,sys.argv[1])):
+              d=open(f,'rb').read(); b[o:o+len(d)]=d
+          open('flash.bin','wb').write(b)
+          P
+          q=$(find . -name qemu-system-xtensa -type f | head -1)
+          $q --version
+          for oct in true false; do
+            echo "=== PSRAM octal: $oct"
+            timeout 90 $q -display none -machine esp32s3 -m 8M -global driver=ssi_psram,property=is_octal,value=$oct -drive file=flash.bin,if=mtd,format=raw -serial file:ser-$oct.txt -monitor none 2>&1 | tail -5 || true
+            head -c 7000 ser-$oct.txt
+          done
