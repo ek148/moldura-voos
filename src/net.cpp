@@ -7,6 +7,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <esp_crt_bundle.h>
+#include <esp_heap_caps.h>
 #include <esp_http_client.h>
 #include <esp_random.h>
 #include <esp_system.h>
@@ -34,6 +35,7 @@ static ts_t clockNow() {
 }
 
 // ---------- HTTPS ----------
+static std::string netWhy;                       // porque falhou o último pedido (só a tarefa de rede lhe mexe)
 // Entrega o corpo aos bocados. Devolve o código HTTP, ou 0 se a rede falhar ou o download ficar a meio.
 static int getOnce(const std::string &url, const std::string &token, const std::function<void(const char *, int)> &sink, int64_t *size, std::string &location) {
   esp_http_client_config_t c = {};
@@ -57,14 +59,18 @@ static int getOnce(const std::string &url, const std::string &token, const std::
   }
   int code = 0;
   int64_t len = -1;
-  if (esp_http_client_open(h, 0) == ESP_OK && (len = esp_http_client_fetch_headers(h)) >= 0) {
+  netWhy.clear();
+  esp_err_t err = esp_http_client_open(h, 0);
+  if (err != ESP_OK) netWhy = std::string("ligar, ") + esp_err_to_name(err);
+  else if ((len = esp_http_client_fetch_headers(h)) < 0) netWhy = "sem resposta";
+  else {
     code = esp_http_client_get_status_code(h);
     if (size) *size = len;
     char buf[1024];
     int n;
     // de um reencaminhamento só interessa o endereço novo
     while ((n = code / 100 == 3 ? 0 : esp_http_client_read(h, buf, sizeof buf)) > 0) if (code == 200) sink(buf, n);
-    if (n < 0 || (code == 200 && !esp_http_client_is_complete_data_received(h))) code = 0;
+    if (n < 0 || (code == 200 && !esp_http_client_is_complete_data_received(h))) code = 0, netWhy = "cortado a meio";
   }
   esp_http_client_close(h);
   esp_http_client_cleanup(h);
@@ -342,28 +348,47 @@ static bool newer(const char *a, const char *b) {
   return sscanf(a, "%d.%d", &x, &y) == 2 && sscanf(b, "%d.%d", &p, &q) == 2 && (x != p ? x > p : y > q);
 }
 static const char *fetchUpdate(std::string &ver) {
-  static const char *NET = "Não consegui ir buscar a versão nova. Tenta outra vez.";
+  static std::string fail;
+  auto net = [&](const char *what, int code) {
+    fail = std::string("Não consegui ") + what + " (" + (code ? std::to_string(code) : netWhy) + ", " + std::to_string(int(WiFi.RSSI())) +
+           " dBm, " + std::to_string(int(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024)) + " kB). Tenta outra vez ou usa o PC.";
+    return fail.c_str();
+  };
   const std::string base = "https://github.com/" UPDATE_REPO "/releases/latest/download/";
   if (WiFi.status() != WL_CONNECTED) return "Sem Wi-Fi.";
-  int c = get(base + "version.txt", "", [&](const char *d, int n) { if (ver.size() < 16) ver.append(d, n); });
+  int c = 0;
+  for (int i = 0; i < 5 && c != 200; i++) {      // são três ligações seguidas: com sinal fraco, uma falha é normal
+    if (i) delay(1500 * i);
+    ver.clear();
+    c = get(base + "version.txt", "", [&](const char *d, int n) { if (ver.size() < 16) ver.append(d, n); });
+    if (c == 404) break;
+  }
   if (c == 404) return "Ainda não há nenhuma versão publicada.";
-  if (c != 200) return NET;
+  if (c != 200) return net("ver se há versão nova", c);
   int a, b;
   if (sscanf(ver.c_str(), "%d.%d", &a, &b) != 2) return "O GitHub respondeu, mas sem o número da versão. Tenta outra vez.";
-  if (!newer(ver.c_str(), FW_VERSION)) return "Já tens a versão mais recente.";
-  const char *e = otaBegin();
-  if (e) return e;
-  int64_t all = 0, got = 0;
-  updPct = 0;
-  c = get(base + "firmware.bin", "", [&](const char *d, int n) {
-    if (!e) e = otaWrite((const uint8_t *)d, n);
-    got += n;
-    if (all > 0) updPct = int(got * 100 / all);
-    delay(1);
-  }, &all);
-  if (!e && c == 200) e = otaEnd();
-  else otaAbort(), e = e ? e : NET;
-  return e;
+  if (!newer(ver.c_str(), FW_VERSION)) {
+    fail = "Já tens a versão mais recente. No GitHub está a " + std::to_string(a) + "." + std::to_string(b) + ".";
+    return fail.c_str();
+  }
+  const char *e = nullptr;
+  for (int i = 0; i < 4; i++) {
+    if (i) delay(3000);
+    e = otaBegin();
+    if (e) return e;
+    int64_t all = 0, got = 0;
+    updPct = 0;
+    c = get(base + "firmware.bin", "", [&](const char *d, int n) {
+      if (!e) e = otaWrite((const uint8_t *)d, n);
+      got += n;
+      if (all > 0) updPct = int(got * 100 / all);
+      delay(1);
+    }, &all);
+    if (e) { otaAbort(); return e; }
+    if (c == 200) return otaEnd();
+    otaAbort();
+  }
+  return net("descarregar a versão nova", c);
 }
 static void doFetch() {
   std::string v;

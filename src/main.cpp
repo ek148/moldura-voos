@@ -33,7 +33,7 @@ void setup() {
   lv_init();
   lv_tick_set_cb(tick);
   lv_display_t *d = lv_display_create(800, 480);
-  const size_t n = 800 * 40 * 2;
+  const size_t n = 800 * 24 * 2;                 // o resto da memória rápida faz falta às ligações seguras
   void *buf = heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!buf) buf = heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
   lv_display_set_buffers(d, buf, nullptr, n, LV_DISPLAY_RENDER_MODE_PARTIAL);
