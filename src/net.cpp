@@ -34,12 +34,17 @@ static ts_t clockNow() {
 
 // ---------- HTTPS ----------
 // Entrega o corpo aos bocados. Devolve o código HTTP, ou 0 se a rede falhar ou o download ficar a meio.
-static int get(const std::string &url, const std::string &token, const std::function<void(const char *, int)> &sink, int64_t *size = nullptr) {
+static int getOnce(const std::string &url, const std::string &token, const std::function<void(const char *, int)> &sink, int64_t *size, std::string &location) {
   esp_http_client_config_t c = {};
   c.url = url.c_str();
   c.timeout_ms = 15000;
   c.buffer_size = 4096;
   c.buffer_size_tx = 4096;
+  c.user_data = &location;
+  c.event_handler = [](esp_http_client_event_t *e) -> esp_err_t {
+    if (e->event_id == HTTP_EVENT_ON_HEADER && !strcasecmp(e->header_key, "Location")) *(std::string *)e->user_data = e->header_value;
+    return ESP_OK;
+  };
   c.crt_bundle_attach = esp_crt_bundle_attach;   // confirma o certificado do servidor
   esp_http_client_handle_t h = esp_http_client_init(&c);
   if (!h) return 0;
@@ -51,13 +56,7 @@ static int get(const std::string &url, const std::string &token, const std::func
   }
   int code = 0;
   int64_t len = -1;
-  bool ok = esp_http_client_open(h, 0) == ESP_OK && (len = esp_http_client_fetch_headers(h)) >= 0;
-  for (int i = 0; ok && i < 5 && token.empty() && esp_http_client_get_status_code(h) / 100 == 3; i++) {
-    esp_http_client_set_redirection(h);          // o GitHub entrega os ficheiros noutro endereço
-    esp_http_client_close(h);
-    ok = esp_http_client_open(h, 0) == ESP_OK && (len = esp_http_client_fetch_headers(h)) >= 0;
-  }
-  if (ok) {
+  if (esp_http_client_open(h, 0) == ESP_OK && (len = esp_http_client_fetch_headers(h)) >= 0) {
     code = esp_http_client_get_status_code(h);
     if (size) *size = len;
     char buf[1024];
@@ -68,6 +67,19 @@ static int get(const std::string &url, const std::string &token, const std::func
   esp_http_client_close(h);
   esp_http_client_cleanup(h);
   return code;
+}
+
+// O GitHub entrega os ficheiros noutro endereço. Cada salto usa uma ligação nova: a biblioteca não limpa
+// o estado da resposta anterior e daria o ficheiro por acabado sem o ler.
+static int get(std::string url, const std::string &token, const std::function<void(const char *, int)> &sink, int64_t *size = nullptr) {
+  for (int i = 0; i < 6; i++) {
+    std::string next;
+    int code = getOnce(url, token, sink, size, next);
+    if (code / 100 != 3 || !token.empty()) return code;
+    if (next.compare(0, 8, "https://")) return 0;
+    url = next;
+  }
+  return 0;
 }
 
 // ---------- serviços para o núcleo ----------
@@ -334,6 +346,8 @@ static const char *fetchUpdate(std::string &ver) {
   int c = get(base + "version.txt", "", [&](const char *d, int n) { if (ver.size() < 16) ver.append(d, n); });
   if (c == 404) return "Ainda não há nenhuma versão publicada.";
   if (c != 200) return NET;
+  int a, b;
+  if (sscanf(ver.c_str(), "%d.%d", &a, &b) != 2) return "O GitHub respondeu, mas sem o número da versão. Tenta outra vez.";
   if (!newer(ver.c_str(), FW_VERSION)) return "Já tens a versão mais recente.";
   const char *e = otaBegin();
   if (e) return e;
