@@ -522,12 +522,13 @@ static void homeTick() {
 }
 
 // ---------- próximos voos ----------
-struct Row { ts_t at; std::string what, code; };
+struct Row { ts_t at = 0; std::string what, code; };
 static std::vector<Row> listRows(const View &v) {
   std::vector<Row> rows;
   for (auto &f : v.upcoming) rows.push_back({f.std, cityOf(f.orig) + " - " + cityOf(f.dest), f.num});
   for (auto &d : v.duties) rows.push_back({d.start, d.name() + " até às " + hhmm(d.end), d.code});
   std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.at < b.at; });
+  if (rows.size() > 16) rows.resize(16);         // os 16 mais próximos, voos e serviços por ordem
   return rows;
 }
 static std::string listKey(const std::vector<Row> &rows, ts_t now) {
@@ -766,7 +767,8 @@ void uiTick() {
       }
       break;
     case Screen::List:
-      if (listKey(listRows(D->view()), D->now()) != listShown) { uint32_t s = shownAt; uiShow(Screen::List); shownAt = s; }
+      static uint32_t listAt;
+      if (lv_tick_elaps(listAt) > 1000 && (listAt = lv_tick_get(), true) && listKey(listRows(D->view()), D->now()) != listShown) { uint32_t s = shownAt; uiShow(Screen::List); shownAt = s; }
       if (!D->touch) { if (lv_tick_elaps(shownAt) > 12000) uiShow(Screen::Home); break; }
       [[fallthrough]];
     case Screen::Setup: if (scr == Screen::Setup) setupTick(); if (lv_display_get_inactive_time(nullptr) > 60000) uiShow(Screen::Home); break;

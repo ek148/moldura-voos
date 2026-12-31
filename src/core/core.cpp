@@ -543,11 +543,11 @@ View Tracker::view(ts_t now) const {
   for (auto &f : roster.flights) {
     if (isDone(f) || f.sta + 4 * 3600 <= now) continue;
     if (hasCur && phase != Phase::Waiting && f.std <= cur.std) continue;
-    if (v.upcoming.size() < 8) v.upcoming.push_back(f);
+    if (v.upcoming.size() < 60) v.upcoming.push_back(f);
   }
   for (auto &d : roster.duties) {
     if (d.start <= now && now < d.end) v.duty = d.code;
-    if (!d.off && d.end > now && v.duties.size() < 8) v.duties.push_back(d);
+    if (!d.off && d.end > now && v.duties.size() < 60) v.duties.push_back(d);
   }
   v.calOk = calOk;
   v.last = roster.last;
