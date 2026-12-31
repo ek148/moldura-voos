@@ -7,9 +7,11 @@ A moldura é independente: lê a escala do Google Calendar ou do calendário da 
 ## Gravar na placa (uma vez, no PC)
 
 1. Instala o [VS Code](https://code.visualstudio.com) e a extensão **PlatformIO IDE**.
-2. Abre esta pasta. Na primeira vez, descarrega as ferramentas do ESP32, o que demora alguns minutos.
+2. Põe a pasta num caminho curto e sem acentos, como `C:\moldura`, e abre-a. A primeira compilação descarrega as ferramentas e compila também as bibliotecas do ESP32: pode demorar meia hora ou mais. As seguintes são rápidas.
 3. Liga um cabo USB-C **com dados** e carrega na seta **Upload**, em baixo.
-4. Se a porta não aparecer no Windows, instala o driver do **CH340**.
+4. Se a porta não aparecer no Windows, instala o driver do **CH340**. Se houver mais placas ligadas ao PC, desliga-as ou acrescenta `upload_port = COM5` (com a tua porta) ao `platformio.ini`.
+
+Sem compilar: grava o `moldura-completa.bin` da última versão em `0x0` com <https://espressif.github.io/esptool-js/>. Apaga as definições da placa.
 
 ## Primeiro arranque
 
@@ -26,7 +28,7 @@ O ESP32 só vê redes de 2,4 GHz.
 - **Botão BOOT, atrás:** toque curto abre a configuração (versão sem toque). Carregar 10 segundos repõe de fábrica (as duas).
 - **Brilho:** o ecrã nunca apaga. Fica no mínimo e acende 1 minuto quando o avião descola ou aterra, ao tocar no ecrã, ao carregar no botão e ao ligar à corrente. Os dois brilhos mudam-se nas definições ou, sem toque, na página do telemóvel.
 - Com o ecrã no mínimo, o primeiro toque (ou carregar no botão) só acende.
-- Relê a escala a cada 15 min, à hora de report e 30 min depois de aterrar.
+- Relê a escala a cada 5 min (15 se o calendário for pesado), à hora de report e 30 min depois de aterrar.
 - As horas são sempre as de Lisboa.
 
 ## Escala
@@ -40,7 +42,9 @@ O ESP32 só vê redes de 2,4 GHz.
 Funciona quando o programa é compilado pelo GitHub (`.github/workflows/firmware.yml`). O projeto tem de ser público, porque a moldura vai buscar os ficheiros sem conta. Não há nele passwords, links nem escala: isso fica só na moldura.
 
 1. Muda o número em `src/version.h` e envia para o GitHub. Ele compila e publica a versão.
-2. Na moldura: **Definições → Update**. Procura, instala e reinicia sozinha.
+2. Na moldura: **Definições → Update**. Procura, instala e reinicia sozinha. Também o faz de noite, entre as 3h e as 5h, se estiver ligada e sem voos (desliga-se no mesmo ecrã).
+
+Para compilar no PC e continuar a receber versões novas, cria `src/repo.h` com `#define UPDATE_REPO "conta/projeto"`.
 
 ## Atualizar por Wi-Fi, a partir do PC
 
@@ -53,8 +57,8 @@ A versão nova grava-se ao lado da antiga e só troca depois de verificada. Se n
 ## De onde vêm as posições
 
 - **adsb.lol**, por omissão: rede comunitária, grátis, sem chave, licença ODbL 1.0. O limite sem chave é de 500 pedidos por dia. A 90 s, dá para cerca de 12 h de voo.
-  - Onde não há recetores, a posição é estimada e o ecrã diz que é. Se não houver sinal no destino, diz "já deve estar em".
-  - O avião procura-se pela **matrícula** que vem na escala. Numa troca de avião à última hora, é preciso exportar a escala outra vez no eCrew.
+  - Onde não há recetores, a posição é estimada e o ecrã diz "Posição aproximada". Se não houver sinal no destino, diz "já deve estar em".
+  - O avião procura-se pela **matrícula** que vem na escala. Numa troca de avião à última hora, procura entre os aviões da easyJet que saem do aeroporto e confirma a rota pelo indicativo (adsbdb.com).
 - **Flightradar24**, opcional: quem tiver um token seu da API paga pode usá-lo. Não partilhes o teu token.
 
 ## Segurança
@@ -68,9 +72,8 @@ A versão nova grava-se ao lado da antiga e só troca depois de verificada. Se n
 | | |
 |---|---|
 | Testado no PC | Escala, seguimento com as duas fontes, atrasos, falta de sinal, corte de luz, todos os ecrãs, página do telemóvel |
-| Testado na placa | Compilação, gravação, deteção do toque |
-| Por testar | Ecrã, toque e botão reais, Wi-Fi, Google e adsb.lol verdadeiros |
-| Ainda não há | Atualização automática pela internet |
+| Testado na placa | Gravação, ecrã, toque, Wi-Fi, Google Calendar, voos reais pela adsb.lol, Update por Wi-Fi |
+| Por testar na placa | Calendário da Apple, update automático de noite, versão sem toque |
 
 Imagem de pernas para o ar dentro da caixa: põe `FLIP = true` em `src/board.cpp`.
 
