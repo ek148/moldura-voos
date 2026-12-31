@@ -557,6 +557,7 @@ static void task(void *) {
     if (wantAll.exchange(false)) tracker.rereadAll();
     tracker.cfg.calendarMinutes = online.slowCal ? 15 : 5;  // calendário pesado: menos vezes
     if (up) tracker.tick(now);
+    else tracker.offline(now);
     if (tracker.dirty) {
       tracker.dirty = false;
       prefs.putString("feitos", tracker.save().c_str());

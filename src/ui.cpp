@@ -130,10 +130,10 @@ static void wifiTick() {
     lv_obj_set_style_border_width(b, 1, 0);
     lv_obj_set_style_border_side(b, LV_BORDER_SIDE_BOTTOM, 0);
     lv_obj_set_style_border_color(b, C(T.border), 0);
-    lv_obj_t *l = text(b, nets[i].ssid, &b612_400_21, T.ink, 20, 16, 520);
+    lv_obj_t *l = text(b, nets[i].ssid, &b612_400_21, T.ink, 20, 16, 500);
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
     lv_obj_set_height(l, 28);
-    if (nets[i].open) text(b, "sem password", &b612_400_18, T.soft, 548, 21);
+    if (nets[i].open) text(b, "sem password", &b612_400_18, T.soft, 530, 21);
     for (int k = 0; k < 4; k++) box(b, 664 + k * 9, 36 - k * 6, 6, 6 + k * 6, k < nets[i].bars ? T.ink : T.border, 1);
   }
 }
@@ -370,11 +370,11 @@ static void homeBuild() {
   hA = text(hLive, "", &b612_400_18, T.soft, 0, 12);
   hB = text(hLive, "", &b612_400_18, T.soft, 0, 12);
   text(hLive, "Altitude", &b612_400_18, T.soft, 0, 47);
-  text(hLive, "Velocidade", &b612_400_18, T.soft, 150, 47);
+  text(hLive, "Velocidade", &b612_400_18, T.soft, 148, 47);
   hAlt = text(hLive, "", &b612_700_27, T.ink, 0, 70);
-  hSpd = text(hLive, "", &b612_700_27, T.ink, 150, 70);
+  hSpd = text(hLive, "", &b612_700_27, T.ink, 148, 70);
   hAlt2 = text(hLive, "", &b612_400_18, T.soft, 0, 102);
-  hSpd2 = text(hLive, "", &b612_400_18, T.soft, 150, 102);
+  hSpd2 = text(hLive, "", &b612_400_18, T.soft, 148, 102);
   hFoot = text(p, "", &b612_400_18, T.soft, 28, 400, 280);
   lv_obj_set_style_text_line_space(hFoot, 3, 0);
   hMap = lv_image_create(root);
@@ -437,19 +437,24 @@ static void homeTick() {
     case Phase::Departing:
       lead = "A preparar a partida para";
       title = cityOf(f.dest);
-      sub = now > f.std + 1200 ? "Marcado para as " + hhmm(f.std) + ".\nAinda sem sinal do avião." : "Parte às " + hhmm(f.std);
+      sub = "Parte às " + hhmm(f.std);
+      if (now > f.std + 1200) {                    // sem alarmes: pode ser só um atraso ou falta de cobertura
+        lead = who.empty() ? "Voo para" : "Voo de " + who + " para";
+        sub = "Partida marcada: " + hhmm(f.std) + "\nChegada prevista: " + hhmm(f.sta);
+      }
       break;
     case Phase::Tracking:
       lead = who.empty() ? "A caminho de" : who + " vai a caminho de";
       title = cityOf(f.dest);
       sub = v.eta - now > 60 ? "Aterra por volta das " + hhmm(v.eta) + "\nFaltam " + dur(v.eta - now) : "Quase a aterrar";
-      if (v.pos.estimated) foot = "Sem sinal nesta zona:\nposição estimada.\n";
+      if (v.pos.estimated) foot = "Posição aproximada.\n";
       break;
     case Phase::Landed:
       lead = who.empty() ? "Aterrou em" : who + " aterrou em";
       if (v.assumed) lead = who.empty() ? "Já deve ter aterrado em" : who + " já deve estar em";
-      title = v.diverted ? "outro aeroporto" : cityOf(f.dest);
-      sub = (v.assumed ? "Por volta das " : "Às ") + hhmm(v.landedAt);
+      if (v.diverted) lead = who.empty() ? "Divergiu para" : who + " divergiu para";
+      title = !v.diverted ? cityOf(f.dest) : v.divertedTo.empty() ? "outro aeroporto" : cityOf(v.divertedTo);
+      sub = (v.assumed ? "Por volta das " : v.diverted ? "Aterrou às " : "Às ") + hhmm(v.landedAt);
       if (dutyFirst(v, v.next, v.hasNext, now)) sub += "\nA seguir: " + v.duties[0].name() + "\n" + dayName(v.duties[0].start, now) + " às " + hhmm(v.duties[0].start);
       else if (v.hasNext) sub += "\nA seguir: " + flightWhen(v.next, now);
       break;
@@ -514,11 +519,10 @@ static void homeTick() {
     lv_obj_update_layout(hB);
     lv_obj_set_x(hB, 272 - lv_obj_get_width(hB));
   }
-  bool e = v.pos.estimated;
-  put(hAlt, e ? "-" : num(v.pos.alt * .3048) + " m");
-  put(hAlt2, e ? "" : num(v.pos.alt) + " ft");
-  put(hSpd, e ? "-" : num(v.pos.gs * 1.852) + " km/h");
-  put(hSpd2, e ? "" : num(v.pos.gs) + " kt");
+  put(hAlt, num(v.pos.alt * .3048) + " m");
+  put(hAlt2, num(v.pos.alt) + " ft");
+  put(hSpd, num(v.pos.gs * 1.852) + " km/h");
+  put(hSpd2, num(v.pos.gs) + " kt");
 }
 
 // ---------- próximos voos ----------
@@ -607,7 +611,7 @@ static void updateBuild() {
   uPct = text(uRun, "", &b612_700_27, T.ink, 40, 40);
   lv_obj_t *track = box(uRun, 40, 92, 720, 14, T.border, 7);
   uBar = box(track, 0, 0, 0, 14, T.route, 7);
-  text(uRun, "Não desligues a moldura. A imagem pode tremer, é normal.\nNo fim, reinicia sozinha.", &b612_400_21, T.soft, 40, 130, 720);
+  text(uRun, "Não desligues a moldura.\nNo fim, reinicia sozinha.", &b612_400_21, T.soft, 40, 130, 720);
   lv_obj_add_flag(busy ? uHow : uRun, LV_OBJ_FLAG_HIDDEN);
 }
 static void updateTick() {

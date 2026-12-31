@@ -293,6 +293,17 @@ bool IcsParser::finish(Roster &out) {
   return true;
 }
 
+std::string airportAt(LL p) {
+  const Airport *best = nullptr;
+  double d = 8;                                  // km
+  for (auto &a : AIRPORTS) {
+    if (fabs(a.lat100 / 100.0 - p.lat) > .1) continue;   // quase todos ficam logo por aqui
+    double k = km({a.lat100 / 100.0, a.lon100 / 100.0}, p);
+    if (k < d) d = k, best = &a;
+  }
+  return best ? best->iata : "";
+}
+
 // ========================= seguimento ==========================
 static const ts_t MIN = 60;
 
@@ -340,6 +351,12 @@ void Tracker::tick(ts_t now) {
   }
   if (phase == Phase::Landed) afterLanding(now);
   poll(now);
+}
+
+void Tracker::offline(ts_t now) {
+  if (phase == Phase::Landed) afterLanding(now);
+  else if (phase == Phase::Waiting) pick(now);
+  else if (hasPos && now - pos.ts > 30 * MIN) noSignal(now);
 }
 
 void Tracker::afterLanding(ts_t now) {
@@ -516,6 +533,7 @@ void Tracker::land(ts_t at, ts_t now) {
   landedAt = at;
   bool onGround = pos.alt == 0 && pos.gs < 100;
   diverted = onGround && airportLL(cur.dest, d) && km(d, {pos.lat, pos.lon}) > 40;
+  divertedTo = diverted ? airportAt({pos.lat, pos.lon}) : "";
   markDone(cur, now);
 }
 
@@ -525,8 +543,9 @@ void Tracker::noSignal(ts_t now) {
   ts_t gap = now - pos.ts;
   LL d;
   bool near = airportLL(cur.dest, d) && km(d, {pos.lat, pos.lon}) < 40 && pos.alt < 6000;
-  if (near && gap > 6 * MIN) land(now, now);
-  else if (gap > 30 * MIN && now > eta() + 15 * MIN) assumed = true, land(eta(), now);
+  if (near && gap > 30 * MIN && now > arrival(now) + 15 * MIN) assumed = true, land(arrival(now), now);
+  else if (near && gap > 6 * MIN && gap <= 30 * MIN) land(now, now);
+  else if (gap > 30 * MIN && now > arrival(now) + 15 * MIN) assumed = true, land(arrival(now), now);
 }
 
 ts_t Tracker::eta() const {
@@ -536,6 +555,12 @@ ts_t Tracker::eta() const {
   if (hasPos && pos.gs > 150 && airportLL(cur.dest, d))
     return pos.ts + ts_t(km(d, {pos.lat, pos.lon}) / (pos.gs * 1.852) * 3600) + 8 * MIN;
   return cur.sta;
+}
+
+// Há muito sem sinal, não se dá a chegada por feita antes da hora marcada na escala.
+ts_t Tracker::arrival(ts_t now) const {
+  ts_t e = eta();
+  return now - pos.ts > 30 * MIN ? std::max(e, std::min(cur.sta, e + 45 * MIN)) : e;
 }
 
 View Tracker::view(ts_t now) const {
@@ -562,9 +587,10 @@ View Tracker::view(ts_t now) const {
   v.trail = trail;
   v.landedAt = landedAt;
   v.diverted = diverted;
+  v.divertedTo = divertedTo;
   v.assumed = assumed;
   if (phase == Phase::Tracking) {
-    v.eta = eta();
+    v.eta = arrival(now);
     ts_t gap = now - pos.ts;
     LL d, here{pos.lat, pos.lon};
     if (gap > 5 * MIN && airportLL(cur.dest, d)) {  // estima a posição na rota direta

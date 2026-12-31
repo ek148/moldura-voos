@@ -46,7 +46,7 @@ static int maxX = 800, maxY = 480;               // escala do toque, lida do GT9
 
 void boardLight(int p) {
   p = constrain(p, 0, 100);
-  ledcWrite(BL, (p * 255 + 99) / 100);            // arredonda para cima: 1% não pode dar 0
+  ledcWrite(BL, (p * 4095 + 99) / 100);           // arredonda para cima: 1% não pode dar 0
 }
 
 static bool rd(uint16_t reg, uint8_t *b, size_t n) {
@@ -59,7 +59,9 @@ static bool rd(uint16_t reg, uint8_t *b, size_t n) {
 }
 
 bool boardBegin() {
-  ledcAttach(BL, 5000, 8);
+  // O PWM liga e desliga o conversor da luz (U5), e a bobina L1 vibra a essa frequência: a 5 kHz ouvia-se um apito.
+  // 150 Hz é o que outro projeto usa nesta placa. Acima do audível, este conversor pode não chegar a arrancar.
+  ledcAttach(BL, 150, 12);
   boardLight(0);
 
   esp_lcd_rgb_panel_config_t c = {};

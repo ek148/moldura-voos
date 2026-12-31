@@ -24,6 +24,7 @@ struct LL { double lat, lon; };
 const Airport *findAirport(const std::string &iata);
 std::string cityOf(const std::string &iata);
 bool airportLL(const std::string &iata, LL &out);
+std::string airportAt(LL p);                     // código do aeroporto onde se está, ou vazio
 double km(LL a, LL b);
 LL along(LL a, LL b, double fraction);           // ortodrómica
 
@@ -93,6 +94,7 @@ struct View {
   Flight flight, next;
   bool hasNext = false, hasPos = false, diverted = false, stale = false;
   bool assumed = false;                          // aterragem presumida, sem sinal
+  std::string divertedTo;                        // código do aeroporto para onde divergiu
   Pos pos;
   std::vector<LL> trail;
   ts_t eta = 0, landedAt = 0;
@@ -110,6 +112,7 @@ class Tracker {
  public:
   explicit Tracker(Services &s, TrackerConfig c = TrackerConfig()) : cfg(c), sv(s) {}
   void tick(ts_t now);
+  void offline(ts_t now);                        // sem Wi-Fi: segue pela hora prevista, não fica preso no voo
   View view(ts_t now) const;
   void refreshNow() { calNext = 0; }
   void rereadAll() { calNext = pollNext = 0; asked.clear(); }  // botão "Reler tudo"
@@ -128,6 +131,7 @@ class Tracker {
   ts_t calOk = 0;
   Pos pos;
   bool hasPos = false, diverted = false, assumed = false;
+  std::string divertedTo;
 
  private:
   bool refresh(ts_t now);
@@ -141,6 +145,7 @@ class Tracker {
   void afterLanding(ts_t now);
   bool match(const std::vector<Pos> &d, ts_t now, Flight &f, Pos &p) const;
   ts_t eta() const;
+  ts_t arrival(ts_t now) const;
   bool isDone(const Flight &f) const;
   void markDone(const Flight &f, ts_t now);
 
