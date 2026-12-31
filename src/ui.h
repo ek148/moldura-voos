@@ -35,7 +35,8 @@ struct Device {
   virtual bool portalGot() = 0;                  // true uma vez, quando chegam dados
   virtual void testStart() = 0;
   virtual TestResult test() = 0;
-  virtual void refresh() = 0;
+  virtual void refresh() = 0;                    // só a escala
+  virtual void rereadAll() = 0;                  // escala e posição do avião, já
   virtual void factoryReset() = 0;
   virtual std::string status() = 0;
 };

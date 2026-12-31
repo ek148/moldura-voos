@@ -47,6 +47,10 @@ struct Roster {
 
 // Lê o iCal aos bocados, sem o guardar todo em memória. Só aproveita eventos
 // do eCrew; os nomes da tripulação e o resto do calendário são ignorados.
+// Arruma o link que a pessoa colou (Google, Apple ou outro). Vazio se não servir.
+std::string calendarLink(std::string s);
+bool appleLink(const std::string &url);
+
 class IcsParser {
  public:
   void feed(const char *data, size_t n);
@@ -67,7 +71,7 @@ struct Pos {
   double lat = 0, lon = 0;
   int alt = 0, gs = 0, track = 0;
   ts_t ts = 0, eta = 0;
-  std::string reg, orig, dest;
+  std::string reg, orig, dest, call;             // call: indicativo, que pode não ser o número do voo (EZY96KV)
   bool estimated = false;
 };
 
@@ -76,7 +80,10 @@ struct Services {
   virtual bool calendar(Roster &out) = 0;
   // Devolve o código HTTP (200 = ok, 0 = sem rede). Pedidos: "reg=…" ou "callsign=…" (adsb.lol),
   // "registrations=…" ou "flights=…" (Flightradar24). A adsb.lol não dá rota nem ETA.
+  // "point=lat/lon/milhas" (adsb.lol) dá os aviões à volta de um ponto.
   virtual int live(const std::string &query, std::vector<Pos> &out) = 0;
+  // Rota de um indicativo (adsbdb.com). 1: encontrada, 0: desconhecida, -1: falhou, voltar a tentar.
+  virtual int route(const std::string &, std::string &, std::string &) { return -1; }
 };
 
 enum class Phase { Idle, Waiting, Departing, Tracking, Landed };
@@ -105,6 +112,7 @@ class Tracker {
   void tick(ts_t now);
   View view(ts_t now) const;
   void refreshNow() { calNext = 0; }
+  void rereadAll() { calNext = pollNext = 0; asked.clear(); }  // botão "Reler tudo"
   // O que tem de sobreviver a um corte de luz: voos feitos e créditos gastos.
   std::string save() const;
   void load(const std::string &s);
@@ -128,6 +136,7 @@ class Tracker {
   void update(const Flight &f, const Pos &d, ts_t now);
   void noSignal(ts_t now);
   void land(ts_t at, ts_t now);
+  bool matchNear(const std::vector<Pos> &d, ts_t now, Pos &p);
   bool matchOpen(const std::vector<Pos> &d, ts_t now, Flight &f, Pos &p);
   void afterLanding(ts_t now);
   bool match(const std::vector<Pos> &d, ts_t now, Flight &f, Pos &p) const;
@@ -138,6 +147,10 @@ class Tracker {
   Services &sv;
   struct Done { std::string key; ts_t at; };
   std::vector<Done> done;
+  struct Asked { std::string call; bool mine; };
+  std::vector<Asked> asked;                      // indicativos já consultados para o voo askedFor
+  std::string askedFor;
+  bool doubt = false;                            // já se viram dois com a mesma rota: não se escolhe nenhum
   std::string reportedKey;
   Pos prev;                                      // leitura anterior, para ver o sentido do voo
   std::vector<LL> trail;

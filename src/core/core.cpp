@@ -111,6 +111,23 @@ std::string Flight::key() const {
 
 std::string Duty::name() const { return code.find("SB") != std::string::npos ? "Standby" : "Serviço " + code; }
 
+// Um calendário publicado no iCloud: https://p47-caldav.icloud.com/published/2/...  (não acaba em .ics)
+bool appleLink(const std::string &u) {
+  size_t s = u.find('/', 8), n = 11;
+  return u.compare(0, 8, "https://") == 0 && s != std::string::npos && s > 8 + n && u.compare(s - n, n, ".icloud.com") == 0 &&
+         u.compare(s, 11, "/published/") == 0;
+}
+std::string calendarLink(std::string s) {
+  size_t p = s.find("://");
+  if (p == std::string::npos || s.size() > 500) return "";
+  for (char c : s) if (c <= ' ' || c > '~') return "";
+  std::string k = s.substr(0, p);
+  for (char &c : k) c = char(tolower(c));
+  if (k != "https" && k != "http" && k != "webcal" && k != "webcals") return "";
+  s = "https" + s.substr(p);                     // nunca sem cifra
+  return appleLink(s) || s.find(".ics") != std::string::npos ? s : "";
+}
+
 void IcsParser::feed(const char *p, size_t n) {
   // `cur` guarda a linha até se saber se a seguinte é continuação (começa por espaço)
   for (size_t i = 0; i < n; i++) {
@@ -184,9 +201,9 @@ static bool icsTime(const std::string &v, const std::string &par, ts_t &t) {
   } else if (sscanf(v.c_str(), "%4d%2d%2dT%2d%2d%2d", &y, &mo, &d, &h, &mi, &s) != 6) return false;
   t = utc(y, mo, d, h, mi, s);
   bool isUtc = !v.empty() && v.back() == 'Z';
-  if (!isUtc && (v.size() == 8 || par.find("Lisbon") != std::string::npos)) t -= lisbonOffset(t);
-  else if (!isUtc && par.find("Europe/") != std::string::npos && par.find("London") == std::string::npos &&
-           par.find("Dublin") == std::string::npos) t -= lisbonOffset(t) + 3600;
+  auto in = [&](const char *z) { return par.find(z) != std::string::npos; };
+  if (!isUtc && (v.size() == 8 || in("Lisbon") || in("London") || in("Dublin") || in("Madeira") || in("Canary"))) t -= lisbonOffset(t);
+  else if (!isUtc && in("Europe/")) t -= lisbonOffset(t) + 3600;
   return true;
 }
 
@@ -251,9 +268,18 @@ void IcsParser::event() {
   } else {
     char code[12];
     if (sscanf(summary.c_str(), "%11s", code) != 1) return;
-    for (auto &d : r.duties) if (d.start == s && d.code == code) return;
     Duty d;
     d.code = code; d.start = s; d.end = e; d.off = start.size() == 8;
+    // as horas da descrição são sempre UTC; as do evento dependem do fuso em que o telefone o gravou
+    char h1[12], h2[12];
+    size_t q = desc.find(d.code + " - ");
+    if (!d.off && q != std::string::npos && sscanf(desc.c_str() + q + d.code.size(), " - %*3[A-Z] (%11[^)]) - %*3[A-Z] (%11[^)])", h1, h2) == 2 &&
+        hourMin(h1, t1) && hourMin(h2, t2)) {
+      d.start = nearest(s, t1);
+      d.end = nearest(e, t2);
+      if (d.end <= d.start) d.end += 86400;
+    }
+    for (auto &x : r.duties) if (x.start == d.start && x.code == d.code) return;
     r.duties.push_back(d);
   }
 }
@@ -348,6 +374,15 @@ void Tracker::poll(ts_t now) {
     // alterna matrícula e número de voo, para apanhar trocas de avião
     if (!reg.empty() && (tracking ? pollN % 4 : pollN % 2)) q = "registrations=" + reg;
     if (!hasToken) q = !reg.empty() && pollN % 5 ? "reg=" + reg : "callsign=" + cur.num;
+    // Avião trocado à última hora e indicativo com letras: nem a matrícula nem o número o apanham.
+    // Procura-se à volta do aeroporto de partida e confirma-se a rota pelo indicativo.
+    LL from;
+    bool nearby = !hasToken && !tracking && now >= cur.std + 10 * MIN && pollN % (now > cur.std + 30 * MIN ? 2 : 3) == 0 && airportLL(cur.orig, from);
+    if (nearby) {
+      char b[48];
+      snprintf(b, sizeof b, "point=%.2f/%.2f/120", from.lat, from.lon);
+      q = b;
+    }
     std::vector<Pos> d;
     int code = sv.live(q, d);
     if (code != 200) {
@@ -358,13 +393,45 @@ void Tracker::poll(ts_t now) {
     }
     apiError = 0;
     if (hasToken && !d.empty()) credits += 8 * int(d.size()), dirty = true;
-    found = hasToken ? match(d, now, f, p) : matchOpen(d, now, f, p);
+    found = nearby ? matchNear(d, now, p) : hasToken ? match(d, now, f, p) : matchOpen(d, now, f, p);
+    if (nearby) f = cur;
   }
   bool late = !tracking && now > cur.std + 30 * MIN;
   pollNext = now + cfg.pollSeconds * (late ? 2 : 1);
   // primeira vez que se vê o avião no ar: a segunda leitura, que confirma o sentido, vem logo a seguir
   if (!found && !tracking && !seen && prev.alt > 0 && prev.gs > 100 && now - prev.ts < 2 * MIN) pollNext = now + 30;
   if (found) update(f, p, now); else noSignal(now);
+}
+
+// Entre os aviões da easyJet que saem do aeroporto, qual faz a rota do nosso voo? Só serve se houver um só.
+bool Tracker::matchNear(const std::vector<Pos> &d, ts_t now, Pos &p) {
+  LL a;
+  if (!airportLL(cur.orig, a)) return false;
+  if (askedFor != cur.key()) askedFor = cur.key(), asked.clear(), doubt = false;
+  const Pos *best = nullptr;
+  int n = 0, lookups = 0;
+  for (auto &x : d) {
+    std::string al = x.call.substr(0, 3), num = x.call.size() > 3 ? x.call.substr(3) : "";
+    if ((al != "EJU" && al != "EZY" && al != "EZS") || num.empty() || x.reg.empty() || x.alt <= 0 || x.gs <= 100 || now - x.ts > 120) continue;
+    double away = km(a, {x.lat, x.lon}), dir = atan2((x.lon - a.lon) * cos(a.lat * M_PI / 180), x.lat - a.lat) * 180 / M_PI;
+    if (away > 25 && fabs(remainder(dir - x.track, 360)) > 90) continue;   // vem a chegar
+    if (now - ts_t(away / 9 * 60) < cur.std) continue;                     // a subir faz uns 9 km por minuto: saiu antes da nossa hora
+    // número normal, mas de outro voo
+    if (num.size() >= 3 && num.find_first_not_of("0123456789") == std::string::npos && num != cur.num.substr(3)) continue;
+    int mine = -1;
+    for (auto &k : asked) if (k.call == x.call) mine = k.mine;
+    if (mine < 0 && lookups < 6) {
+      std::string o, t;
+      lookups++;
+      int r = sv.route(x.call, o, t);
+      if (r >= 0) asked.push_back({x.call, (mine = r && o == cur.orig && t == cur.dest) != 0});
+    }
+    if (mine == 1) n++, best = &x;
+  }
+  if (n > 1) doubt = true;
+  if (n != 1 || doubt) return false;
+  p = *best;
+  return true;
 }
 
 // Sem rota nos dados, o voo reconhece-se pelo sentido: afasta-se da origem e aproxima-se do destino.

@@ -51,7 +51,8 @@ static int getOnce(const std::string &url, const std::string &token, const std::
   c.crt_bundle_attach = esp_crt_bundle_attach;   // confirma o certificado do servidor
   esp_http_client_handle_t h = esp_http_client_init(&c);
   if (!h) return 0;
-  esp_http_client_set_header(h, "User-Agent", "moldura-voos/2.0");
+  // o iCloud responde 400 a quem não se apresente como um browser
+  esp_http_client_set_header(h, "User-Agent", appleLink(url) ? "Mozilla/5.0" : "moldura-voos/" FW_VERSION);
   if (!token.empty()) {
     esp_http_client_set_header(h, "Accept", "application/json");
     esp_http_client_set_header(h, "Accept-Version", "v1");
@@ -113,11 +114,12 @@ struct Online : Services {
     std::string body, u = "https://api.adsb.lol/v2/" + q;
     size_t eq = u.find('=');
     if (eq != std::string::npos) u[eq] = '/';
-    int code = get(u, "", [&](const char *d, int n) { if (body.size() < 32768) body.append(d, n); });
+    int code = get(u, "", [&](const char *d, int n) { if (body.size() < 600000) body.append(d, n); });
     if (code == 404) return 200;                 // avião sem sinal
     if (code != 200) return code;
-    JsonDocument j;
-    if (deserializeJson(j, body)) return 0;
+    JsonDocument j, want;                        // à volta de um aeroporto são centenas: só o que interessa
+    for (const char *k : {"lat", "lon", "alt_baro", "alt_geom", "gs", "track", "seen_pos", "r", "flight"}) want["ac"][0][k] = true;
+    if (deserializeJson(j, body, DeserializationOption::Filter(want))) return 0;
     ts_t now = clockNow();
     for (JsonObject o : j["ac"].as<JsonArray>()) {
       if (!o["lat"].is<double>() || !o["lon"].is<double>()) continue;
@@ -130,12 +132,15 @@ struct Online : Services {
       p.track = int(o["track"] | 0.0);
       p.ts = now - ts_t(o["seen_pos"] | 0.0);
       p.reg = o["r"] | "";
+      p.call = o["flight"] | "";
+      while (!p.call.empty() && p.call.back() == ' ') p.call.pop_back();
       out.push_back(p);
     }
     return 200;
   }
+  int route(const std::string &call, std::string &orig, std::string &dest) override;
   int live(const std::string &q, std::vector<Pos> &out) override {
-    if (q.rfind("reg=", 0) == 0 || q.rfind("callsign=", 0) == 0) return open(q, out);
+    if (q.rfind("reg=", 0) == 0 || q.rfind("callsign=", 0) == 0 || q.rfind("point=", 0) == 0) return open(q, out);
     std::string body;
     int code = get("https://fr24api.flightradar24.com/api/live/flight-positions/full?limit=5&" + q, activeToken(),
                    [&](const char *d, int n) { if (body.size() < 16384) body.append(d, n); });
@@ -159,6 +164,17 @@ struct Online : Services {
     return 200;
   }
 };
+int Online::route(const std::string &call, std::string &orig, std::string &dest) {
+  std::string body;
+  int code = get("https://api.adsbdb.com/v0/callsign/" + call, "", [&](const char *d, int n) { if (body.size() < 8192) body.append(d, n); });
+  if (code == 404) return 0;
+  JsonDocument j;
+  if (code != 200 || deserializeJson(j, body)) return -1;
+  JsonObject r = j["response"]["flightroute"];
+  orig = r["origin"]["iata_code"] | "";
+  dest = r["destination"]["iata_code"] | "";
+  return !orig.empty() && !dest.empty();
+}
 static Online online;
 static Tracker tracker(online);
 
@@ -170,7 +186,7 @@ static std::vector<WifiNet> nets;                // com mx
 static std::string joinSsid, joinPass;           // com mx
 static std::string gotIcal, gotToken, gotName, gotSsid, gotPass;  // com mx
 static int gotBright, gotRest;             // com mx
-static std::atomic<bool> wantScan, scanDone, wantJoin, joining, wantTest, wantRefresh, portalOn, portalNew, hotOn, wantHot;
+static std::atomic<bool> wantScan, scanDone, wantJoin, joining, wantTest, wantRefresh, wantAll, portalOn, portalNew, hotOn, wantHot;
 static std::atomic<int> joinState, liveState, updPct{-1};
 static std::atomic<bool> updOn, wantFetch;
 static std::string updError;                     // com mx
@@ -240,9 +256,11 @@ static void formPage(const char *err) {
     for (auto &x : nets) b += "<option>" + esc(x.ssid) + "</option>";
     b += "</select><label for=w>Password do Wi-Fi</label><input id=w name=pass type=password maxlength=63 autocomplete=off>";
   }
-  b += "<label for=i>Link do calendário</label><p>No PC: Google Calendar, Definições, o calendário da escala, "
+  b += "<label for=i>Link do calendário</label><p><b>Google</b>, no PC: Definições, o calendário da escala, "
        "Integrar calendário, <b>Endereço secreto em formato iCal</b>.</p>"
-       "<input id=i name=ical type=url autocomplete=off placeholder='https://calendar.google.com/…/basic.ics'>"
+       "<p><b>Apple</b>, no iPhone: app Calendário, Calendários, o <b>i</b> ao lado do calendário da escala (tem de ser do iCloud), "
+       "liga <b>Calendário público</b> e copia o link. Só quem tiver o link o vê.</p>"
+       "<input id=i name=ical type=url autocomplete=off placeholder='https://… ou webcal://…'>"
        "<label for=n>Nome a mostrar</label><p>Aparece como «… vai a caminho de Lisboa».</p>"
        "<input id=n name=name maxlength=16 autocomplete=off>"
 ;
@@ -256,16 +274,15 @@ static void formPage(const char *err) {
        "Com um token teu da API paga do Flightradar24, há melhor cobertura.</p><input name=token type=password autocomplete=off></details>"
        "<p style='margin-top:20px'>O que deixares em branco fica como estava.</p><button>Guardar na moldura</button></form>";
   if (viaHot()) b += "<p style='margin-top:32px'><a href=/update>Atualizar o programa da moldura</a></p>";
-  b += "<p style='margin-top:32px'>Posições dos aviões: adsb.lol, licença ODbL 1.0.</p>";
+  b += "<p style='margin-top:32px'>Posições dos aviões: adsb.lol, licença ODbL 1.0. Rotas: adsbdb.com.</p>";
   page(b, err ? 400 : 200);
 }
 static std::string clean(String s) { s.trim(); return s.c_str(); }
 static void savePage() {
   if (!keyOk()) return;
   std::string i = clean(web.arg("ical")), t = clean(web.arg("token")), n = clean(web.arg("name"));
-  if (i.rfind("webcal://", 0) == 0) i = "https://" + i.substr(9);
-  if (!i.empty() && (i.rfind("https://", 0) != 0 || i.find(".ics") == std::string::npos || i.size() > 500))
-    return formPage("Esse link não parece ser o do calendário: tem de começar por https:// e acabar em .ics.");
+  if (!i.empty() && (i = calendarLink(i)).empty())
+    return formPage("Esse link não é o de um calendário. No Google acaba em .ics; na Apple começa por webcal:// e tem icloud.com/published.");
   if (i.empty() && activeIcal().empty()) return formPage("Falta o link do calendário.");
   for (char c : t) if (c <= ' ' || c > '~') return formPage("O token tem espaços ou letras a mais. Copia-o outra vez.");
   if (t.size() > 800) return formPage("O token é comprido de mais. Copia-o outra vez.");
@@ -443,7 +460,7 @@ static void doTest() {
                             : "Li o calendário, mas não tem nada do eCrew. Confirma se é o calendário certo.";
   } else {
     r.cal = Link::Fail;
-    r.calMsg = online.lastCal == 404 || online.lastCal == 403 ? "O Google recusou o link. Copia-o outra vez."
+    r.calMsg = online.lastCal == 404 || online.lastCal == 403 ? "O link foi recusado. Copia-o outra vez."
                : online.lastCal == 200 ? "Esse link não devolveu um calendário." : "Sem resposta do calendário. Tenta outra vez.";
   }
   { Lock l; tests.cal = r.cal; tests.calMsg = r.calMsg; }
@@ -520,6 +537,7 @@ static void task(void *) {
     { Lock l; ready = active.ready; tracker.hasToken = !active.token.empty(); }
     if (!now || !ready) continue;
     if (wantRefresh.exchange(false)) tracker.refreshNow();
+    if (wantAll.exchange(false)) tracker.rereadAll();
     tracker.cfg.calendarMinutes = online.slowCal ? 15 : 5;  // calendário pesado: menos vezes
     if (up) tracker.tick(now);
     if (tracker.dirty) {
@@ -638,6 +656,7 @@ struct Frame : Device {
   void testStart() override { { Lock l; tests = TestResult(); tests.cal = tests.fr24 = Link::Busy; } wantTest = true; }
   TestResult test() override { Lock l; return tests; }
   void refresh() override { wantRefresh = true; }
+  void rereadAll() override { wantAll = true; }
   void factoryReset() override {
     prefs.clear();
     WiFi.disconnect(true, true);

@@ -614,9 +614,35 @@ static void updateTick() {
   lv_obj_set_width(uBar, 720 * std::min(p, 100) / 100);
 }
 
+static lv_obj_t *sStat, *sRef;
+static uint32_t refAt, refDone;                  // quando se pediu e quando acabou
+static ts_t refCal;
+static void rereadTap(lv_event_t *) {
+  if (refAt) return;
+  refCal = D->view().calOk;
+  refAt = lv_tick_get() | 1;
+  refDone = 0;
+  put(sRef, "A reler");
+  D->rereadAll();
+}
+static void setupTick() {
+  put(sStat, D->status());
+  if (!refAt) return;
+  if (!refDone) {
+    bool ok = D->view().calOk > refCal;
+    if (!ok && lv_tick_elaps(refAt) < 45000) return;
+    put(sRef, ok ? "Está em dia" : "Sem resposta");
+    refDone = lv_tick_get() | 1;
+  } else if (lv_tick_elaps(refDone) > 3000) {
+    refAt = 0;
+    put(sRef, "Reler tudo");
+  }
+}
 static void setupBuild() {
   text(root, "Definições", &b612_700_40, T.ink, 40, 26);
   button(root, "Voltar", 620, 24, 140, 50, true, go<Screen::Home>);
+  refAt = 0;
+  sRef = lv_obj_get_child(button(root, "Reler tudo", 410, 24, 190, 50, false, rereadTap), 0);
   button(root, "Rede Wi-Fi", 40, 104, 350, 64, false, go<Screen::Wifi>);
   button(root, "Calendário", 410, 104, 350, 64, false, go<Screen::Phone>);
   button(root, "Brilho", 40, 184, 350, 64, false, go<Screen::Prefs>);
@@ -624,7 +650,7 @@ static void setupBuild() {
   button(root, "Update", 40, 264, 350, 64, false, go<Screen::Update>);
   lv_obj_t *b = button(root, "Repor de fábrica", 410, 264, 350, 64, false, resetAsk);
   lv_obj_set_style_text_color(lv_obj_get_child(b, 0), C(T.route), 0);
-  text(root, D->status(), &b612_400_18, T.soft, 40, 352, 720);
+  sStat = text(root, D->status(), &b612_400_18, T.soft, 40, 352, 720);
 }
 
 // ---------- geral ----------
@@ -729,7 +755,7 @@ void uiTick() {
       if (D->view().calOk != listCal) { uint32_t s = shownAt; uiShow(Screen::List); shownAt = s; }
       if (!D->touch) { if (lv_tick_elaps(shownAt) > 12000) uiShow(Screen::Home); break; }
       [[fallthrough]];
-    case Screen::Setup: if (lv_display_get_inactive_time(nullptr) > 60000) uiShow(Screen::Home); break;
+    case Screen::Setup: if (scr == Screen::Setup) setupTick(); if (lv_display_get_inactive_time(nullptr) > 60000) uiShow(Screen::Home); break;
     default: break;
   }
   // configuração esquecida a meio: volta ao mapa

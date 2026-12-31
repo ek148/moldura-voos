@@ -2,7 +2,7 @@
 
 Para a placa **Guition JC8048W550** (ESP32-S3 e ecrã de 5", 800x480, 16 MB flash, 8 MB PSRAM), com ou sem toque. O mesmo firmware serve as duas: ao arrancar, vê se há toque.
 
-A moldura é independente: lê a escala do Google Calendar, segue o avião pela adsb.lol e desenha o mapa. Não tem mensalidade.
+A moldura é independente: lê a escala do Google Calendar ou do calendário da Apple (iCloud), segue o avião pela adsb.lol (rotas dos indicativos: adsbdb.com) e desenha o mapa. Não tem mensalidade.
 
 ## Gravar na placa (uma vez, no PC)
 
