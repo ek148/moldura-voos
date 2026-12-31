@@ -45,12 +45,12 @@ struct Roster {
   ts_t last = 0;                                 // até onde vai a escala exportada
 };
 
-// Lê o iCal aos bocados, sem o guardar todo em memória. Só aproveita eventos
-// do eCrew; os nomes da tripulação e o resto do calendário são ignorados.
 // Arruma o link que a pessoa colou (Google, Apple ou outro). Vazio se não servir.
 std::string calendarLink(std::string s);
 bool appleLink(const std::string &url);
 
+// Lê o iCal aos bocados, sem o guardar todo em memória. Só aproveita eventos
+// do eCrew; os nomes da tripulação e o resto do calendário são ignorados.
 class IcsParser {
  public:
   void feed(const char *data, size_t n);

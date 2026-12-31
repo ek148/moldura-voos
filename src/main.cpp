@@ -28,7 +28,8 @@ void setup() {
   otaBoot();
   if (!psramFound() || !boardBegin()) {
     Serial.println("Falhou o arranque do ecra ou da PSRAM");
-    while (true) delay(1000);
+    delay(10000);                                // reiniciar dá ao arranque a hipótese de voltar à versão anterior
+    ESP.restart();
   }
   lv_init();
   lv_tick_set_cb(tick);
@@ -65,6 +66,8 @@ void loop() {
   lv_timer_handler();
   uiTick();
   boardTick();
+  uiBeat();
+  if (int32_t(millis() - netBeat()) > 600000) ESP.restart();  // rede encravada há 10 minutos
   if (millis() > 45000) otaConfirm();            // 45 s a trabalhar: a versão nova fica
   delay(5);
 }

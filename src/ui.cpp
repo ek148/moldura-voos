@@ -141,12 +141,13 @@ static void wifiTick() {
 // ---------- password ----------
 static lv_obj_t *ta, *msg, *kb;
 static bool joining;
+static std::string triedPass;                    // a que se está a testar; a caixa pode mudar entretanto
 
 static void join(lv_event_t *) {
   if (joining) return;
   joining = true;
   put(msg, "A ligar a " + pickSsid + "");
-  D->wifiJoin(pickSsid, lv_textarea_get_text(ta));
+  D->wifiJoin(pickSsid, triedPass = lv_textarea_get_text(ta));
 }
 static void eye(lv_event_t *e) {
   lv_textarea_set_password_mode(ta, !lv_textarea_get_password_mode(ta));
@@ -206,7 +207,7 @@ static void passTick() {
     lv_obj_set_style_text_color(msg, C(T.route), 0);
   } else if (l == Link::Ok) {
     D->cfg.ssid = pickSsid;
-    D->cfg.pass = lv_textarea_get_text(ta);
+    D->cfg.pass = triedPass;
     D->save();
     uiShow(D->cfg.ready ? Screen::Setup : Screen::Phone);
   }
@@ -454,7 +455,8 @@ static void homeTick() {
       break;
   }
   if (v.phase == Phase::Waiting || v.phase == Phase::Idle) {
-    if (v.duty == "D/O") foot += "Hoje está de folga.\n";
+    if (v.duty == "LVE") foot += "Hoje está de férias.\n";
+    else if (v.duty == "D/O") foot += "Hoje está de folga.\n";
     else if (!duty && v.duty.find("SB") != std::string::npos) foot += "Hoje está de standby.\n";
   }
   if (v.stale) foot += "A escala pode estar desatualizada.\n";
@@ -520,7 +522,20 @@ static void homeTick() {
 }
 
 // ---------- próximos voos ----------
-static ts_t listCal;                             // escala com que a lista foi desenhada
+struct Row { ts_t at; std::string what, code; };
+static std::vector<Row> listRows(const View &v) {
+  std::vector<Row> rows;
+  for (auto &f : v.upcoming) rows.push_back({f.std, cityOf(f.orig) + " - " + cityOf(f.dest), f.num});
+  for (auto &d : v.duties) rows.push_back({d.start, d.name() + " até às " + hhmm(d.end), d.code});
+  std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.at < b.at; });
+  return rows;
+}
+static std::string listKey(const std::vector<Row> &rows, ts_t now) {
+  std::string k = dayName(now, 0);
+  for (auto &r : rows) k += "|" + std::to_string((long long)r.at) + r.what + r.code;
+  return k;
+}
+static std::string listShown;                    // o que a lista tem desenhado: só se refaz se mudar, para não saltar ao topo
 static void listBuild() {
   text(root, "Próximos serviços", &b612_700_40, T.ink, 40, 26);
   if (D->touch) {
@@ -531,17 +546,13 @@ static void listBuild() {
   ts_t now = D->now();
   lv_obj_t *l = box(root, 40, 96, 720, 342, T.land, 8);
   lv_obj_add_flag(l, LV_OBJ_FLAG_SCROLLABLE);
-  listCal = v.calOk;
   if (now - v.calOk > 60) D->refresh();
   if (v.upcoming.empty() && v.duties.empty()) text(l, "Não há mais serviços na escala exportada.", &b612_400_21, T.soft, 24, 24, 660);
   text(root, D->cfg.token.empty() ? "Horas de Lisboa. Posições: adsb.lol (ODbL)." : "Horas de Lisboa. Posições: Flightradar24.",
        &b612_400_18, T.soft, 40, 446);
   int y = 0;
-  struct Row { ts_t at; std::string what, code; };
-  std::vector<Row> rows;
-  for (auto &f : v.upcoming) rows.push_back({f.std, cityOf(f.orig) + " - " + cityOf(f.dest), f.num});
-  for (auto &d : v.duties) rows.push_back({d.start, d.name() + " até às " + hhmm(d.end), d.code});
-  std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.at < b.at; });
+  std::vector<Row> rows = listRows(v);
+  listShown = listKey(rows, now);
   for (auto &f : rows) {
     text(l, dayName(f.at, now), &b612_400_18, T.soft, 24, y + 24);
     text(l, hhmm(f.at), &b612_700_27, T.ink, 196, y + 17);
@@ -578,9 +589,9 @@ static void updateBuild() {
   uHow = box(root, 0, 124, W, 356, T.sea);
   if (online) {
     uErr = text(uHow, "A procurar uma versão nova", &b612_400_21, T.ink, 40, 36, 720);
-    uBtns = box(uHow, 0, 280, W, 60, T.sea);
-    button(uBtns, "Voltar", 40, 8, 160, 48, false, go<Screen::Setup>);
-    button(uBtns, "Usar o PC", 216, 8, 200, 48, false, updateByPc);
+    button(uHow, "Voltar", 40, 288, 160, 48, false, go<Screen::Setup>);
+    uBtns = box(uHow, 216, 280, 220, 60, T.sea);
+    button(uBtns, "Usar o PC", 0, 8, 200, 48, false, updateByPc);
     lv_obj_add_flag(uBtns, LV_OBJ_FLAG_HIDDEN);
   } else {
   text(uHow, "1.  No PC, na mesma rede Wi-Fi, abre no browser:", &b612_400_21, T.ink, 40, 0);
@@ -643,14 +654,14 @@ static void setupBuild() {
   button(root, "Voltar", 620, 24, 140, 50, true, go<Screen::Home>);
   refAt = 0;
   sRef = lv_obj_get_child(button(root, "Reler tudo", 410, 24, 190, 50, false, rereadTap), 0);
-  button(root, "Rede Wi-Fi", 40, 104, 350, 64, false, go<Screen::Wifi>);
-  button(root, "Calendário", 410, 104, 350, 64, false, go<Screen::Phone>);
-  button(root, "Brilho", 40, 184, 350, 64, false, go<Screen::Prefs>);
-  button(root, "Testar ligações", 410, 184, 350, 64, false, go<Screen::Test>);
-  button(root, "Update", 40, 264, 350, 64, false, go<Screen::Update>);
-  lv_obj_t *b = button(root, "Repor de fábrica", 410, 264, 350, 64, false, resetAsk);
+  button(root, "Rede Wi-Fi", 40, 96, 350, 56, false, go<Screen::Wifi>);
+  button(root, "Calendário", 410, 96, 350, 56, false, go<Screen::Phone>);
+  button(root, "Brilho", 40, 166, 350, 56, false, go<Screen::Prefs>);
+  button(root, "Testar ligações", 410, 166, 350, 56, false, go<Screen::Test>);
+  button(root, "Update", 40, 236, 350, 56, false, go<Screen::Update>);
+  lv_obj_t *b = button(root, "Repor de fábrica", 410, 236, 350, 56, false, resetAsk);
   lv_obj_set_style_text_color(lv_obj_get_child(b, 0), C(T.route), 0);
-  sStat = text(root, D->status(), &b612_400_18, T.soft, 40, 352, 720);
+  sStat = text(root, D->status(), &b612_400_18, T.soft, 40, 310, 720);
 }
 
 // ---------- geral ----------
@@ -694,6 +705,9 @@ static void theme() {
 // Descolou ou aterrou: conta como um toque, e o mapa fica à vista.
 static void flightEvents() {
   static Phase last = Phase::Idle;
+  static uint32_t at;
+  if (lv_tick_elaps(at) < 1000) return;          // copiar o rasto todo dez vezes por segundo era desperdício
+  at = lv_tick_get();
   Phase p = D->view().phase;
   if (p == last) return;
   last = p;
@@ -752,7 +766,7 @@ void uiTick() {
       }
       break;
     case Screen::List:
-      if (D->view().calOk != listCal) { uint32_t s = shownAt; uiShow(Screen::List); shownAt = s; }
+      if (listKey(listRows(D->view()), D->now()) != listShown) { uint32_t s = shownAt; uiShow(Screen::List); shownAt = s; }
       if (!D->touch) { if (lv_tick_elaps(shownAt) > 12000) uiShow(Screen::Home); break; }
       [[fallthrough]];
     case Screen::Setup: if (scr == Screen::Setup) setupTick(); if (lv_display_get_inactive_time(nullptr) > 60000) uiShow(Screen::Home); break;

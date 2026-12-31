@@ -334,8 +334,8 @@ void Tracker::tick(ts_t now) {
   if (phase == Phase::Waiting) {
     pick(now);
     if (hasCur && cur.report && now >= cur.report && reportedKey != cur.key()) {
-      std::string k = cur.key();
-      if ((calOk && calOk >= cur.report) || refresh(now)) reportedKey = k;
+      reportedKey = cur.key();                   // à hora de apresentação relê-se a escala, uma vez; se falhar, refresh() marca nova tentativa
+      if (calOk < cur.report) refresh(now);
     }
   }
   if (phase == Phase::Landed) afterLanding(now);
@@ -412,7 +412,7 @@ bool Tracker::matchNear(const std::vector<Pos> &d, ts_t now, Pos &p) {
   int n = 0, lookups = 0;
   for (auto &x : d) {
     std::string al = x.call.substr(0, 3), num = x.call.size() > 3 ? x.call.substr(3) : "";
-    if ((al != "EJU" && al != "EZY" && al != "EZS") || num.empty() || x.reg.empty() || x.alt <= 0 || x.gs <= 100 || now - x.ts > 120) continue;
+    if ((al != "EJU" && al != "EZY" && al != "EZS") || num.empty() || num.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != std::string::npos || x.reg.empty() || x.alt <= 0 || x.gs <= 100 || now - x.ts > 120) continue;
     double away = km(a, {x.lat, x.lon}), dir = atan2((x.lon - a.lon) * cos(a.lat * M_PI / 180), x.lat - a.lat) * 180 / M_PI;
     if (away > 25 && fabs(remainder(dir - x.track, 360)) > 90) continue;   // vem a chegar
     if (now - ts_t(away / 9 * 60) < cur.std) continue;                     // a subir faz uns 9 km por minuto: saiu antes da nossa hora
@@ -454,6 +454,9 @@ bool Tracker::matchOpen(const std::vector<Pos> &d, ts_t now, Flight &f, Pos &p) 
     }
     Pos q = prev;
     prev = x;
+    // estava no chão do aeroporto de partida e já voa: descolou agora, não é preciso outra leitura
+    if (air && q.reg == x.reg && q.ts && q.alt <= 0 && x.ts - q.ts < 1800 && airportLL(cur.orig, a) &&
+        km(a, {q.lat, q.lon}) < 10 && km(a, at) < 150) { f = cur; p = x; return true; }
     if (!air || q.reg != x.reg || q.alt <= 0 || x.ts - q.ts < 20 || x.ts - q.ts > 900) continue;
     LL was{q.lat, q.lon};
     for (auto &g : roster.flights) {

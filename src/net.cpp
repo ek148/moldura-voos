@@ -28,6 +28,10 @@ struct Lock {
   ~Lock() { xSemaphoreGive(mx); }
 };
 static Preferences prefs;
+// As duas tarefas vigiam-se uma à outra: se uma encravar, a outra reinicia a moldura.
+static std::atomic<uint32_t> beatNet, beatUi;
+uint32_t netBeat() { return beatNet; }
+void uiBeat() { beatUi = millis(); }
 
 static ts_t clockNow() {
   time_t t = time(nullptr);
@@ -70,7 +74,10 @@ static int getOnce(const std::string &url, const std::string &token, const std::
     char buf[1024];
     int n;
     // de um reencaminhamento só interessa o endereço novo
-    while ((n = code / 100 == 3 ? 0 : esp_http_client_read(h, buf, sizeof buf)) > 0) if (code == 200) sink(buf, n);
+    while ((n = code / 100 == 3 ? 0 : esp_http_client_read(h, buf, sizeof buf)) > 0) {
+      beatNet = millis();
+      if (code == 200) sink(buf, n);
+    }
     if (n < 0 || (code == 200 && !esp_http_client_is_complete_data_received(h))) code = 0, netWhy = "cortado a meio";
   }
   esp_http_client_close(h);
@@ -193,7 +200,11 @@ static std::string updError;                     // com mx
 static std::atomic<uint32_t> portalKey;
 
 static void doScan() {
-  int n = WiFi.scanNetworks();
+  int n = -1;
+  for (int i = 0; i < 3 && n < 0; i++) {         // a tentar ligar a uma rede que não existe, a procura falha
+    if (WiFi.status() != WL_CONNECTED) WiFi.disconnect(), delay(200);
+    n = WiFi.scanNetworks();
+  }
   std::vector<WifiNet> v;
   for (int i = 0; i < n; i++) {                  // já vêm da mais forte para a mais fraca
     std::string s = WiFi.SSID(i).c_str();
@@ -333,6 +344,7 @@ static void updateData() {                       // chamada a cada bocado do fic
   } else if (!updAuth || updFail) {
     return;
   } else if (u.status == UPLOAD_FILE_WRITE) {
+    beatNet = millis();
     updFail = otaWrite(u.buf, u.currentSize);
     int all = web.clientContentLength();
     updPct = all > 0 ? std::min(100, int((u.totalSize + u.currentSize) * 100LL / all)) : 0;
@@ -432,7 +444,7 @@ static void connect(const std::string &s, const std::string &p) {
 static std::string todo(const View &v, ts_t now) {
   size_t f = v.upcoming.size(), d = v.duties.size();
   if (!f && !d) return v.last ? "sem serviços por fazer; acaba " + dayName(v.last, now) : std::string("sem nada do eCrew");
-  return std::to_string(f) + (f == 1 ? " voo" : " voos") + " e " + std::to_string(d) + (d == 1 ? " standby ou outro serviço" : " standbys ou outros serviços") +
+  return std::to_string(f) + (f == 1 ? " voo" : " voos") + " e " + std::to_string(d) + (d == 1 ? " outro serviço" : " outros serviços") +
          ", até " + dayName(v.last, now);
 }
 static void doTest() {
@@ -498,6 +510,8 @@ static void task(void *) {
   uint32_t joinAt = 0, lost = millis(), retry = millis(), slow = 0;
   bool served = false, hotUp = false;
   for (;; delay(portalOn || hotOn ? 5 : 50)) {
+    beatNet = millis();
+    if (int32_t(millis() - beatUi) > 120000) ESP.restart();
     if (wantScan.exchange(false)) doScan();
     if (wantHot.exchange(false)) hotStart(), hotUp = true;
     if (wantJoin.exchange(false)) {
@@ -508,14 +522,17 @@ static void task(void *) {
     }
     bool up = WiFi.status() == WL_CONNECTED;
     if (joining) {
-      if (up && millis() - joinAt > 300) joinState = int(Link::Ok), joining = false;
+      if (wantJoin) continue;                    // pedido novo a chegar: o estado ainda é o da rede antiga
+      std::string want;
+      { Lock l; want = joinSsid; }
+      if (up && millis() - joinAt > 300 && want == WiFi.SSID().c_str()) joinState = int(Link::Ok), joining = false;
       else if (millis() - joinAt > 20000) joinState = int(Link::Fail), joining = false;
       lost = millis();
       continue;
     }
     if (up) lost = millis();
     liveState = int(up ? Link::Ok : millis() - lost > 30000 ? Link::Fail : Link::Busy);
-    if (!up && millis() - lost > 30000 && millis() - retry > 60000) {
+    if (!up && !hotUp && millis() - lost > 30000 && millis() - retry > 60000) {
       retry = millis();
       std::string s, p;
       { Lock l; s = active.ssid; p = active.pass; }
@@ -546,11 +563,14 @@ static void task(void *) {
     }
     View v = tracker.view(now);
     std::string i = (up ? "Ligada a " + std::string(WiFi.SSID().c_str()) + ", " + WiFi.localIP().toString().c_str() + ", sinal " + (WiFi.RSSI() > -60 ? "forte" : WiFi.RSSI() > -72 ? "médio" : "fraco") +
-                        " (" + std::to_string(int(WiFi.RSSI())) + " dBm)" : std::string("Sem Wi-Fi"));
+                        " " + std::to_string(int(WiFi.RSSI())) : std::string("Sem Wi-Fi"));
     i += "\nEscala lida " + (tracker.calOk ? "às " + hhmm(tracker.calOk) + ", " + todo(v, now) : std::string("ainda não")) + ".";
     if (tracker.hasToken) i += "\nCréditos gastos este mês: " + std::to_string(tracker.credits) + " de " + std::to_string(tracker.cfg.monthlyCredits) + ".";
     i += tracker.hasToken ? "\nPosições: Flightradar24." : "\nPosições: adsb.lol (ODbL).";
     if (tracker.apiError) i += " Último erro: " + (tracker.apiError > 0 ? std::to_string(tracker.apiError) : std::string("de rede")) + ".";
+    uint32_t up_ = millis() / 60000;
+    i += "\nLigada há " + (up_ < 120 ? std::to_string(up_) + " min" : up_ < 2880 ? std::to_string(up_ / 60) + " h" : std::to_string(up_ / 1440) + " dias") +
+         ", " + std::to_string(int(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024)) + " kB livres.";
     if (boardSlips()) i += " Ecrã acertado " + std::to_string(boardSlips()) + " vezes.";
     { Lock l; shown = v; info = i; }
   }
@@ -593,8 +613,8 @@ struct Frame : Device {
     { Lock l; joinSsid = s; joinPass = p; }
     joinState = int(Link::Busy);
     joinUi = true;
-    joining = true;
     wantJoin = true;
+    joining = true;
   }
   bool joinUi = false;
   Link wifi() override {
@@ -625,7 +645,7 @@ struct Frame : Device {
 #else
   bool updateOnline() override { return false; }
 #endif
-  void updateFetch() override { setUpdError(nullptr); updPct = -2; wantFetch = true; }
+  void updateFetch() override { if (updPct == -2) return; setUpdError(nullptr); updPct = -2; wantFetch = true; }
   int updatePct(std::string &e) override { { Lock l; e = updError; } return updPct; }
   std::string hotspotStart(std::string &s, std::string &p) override {
     snprintf(hotSsid, sizeof hotSsid, "Moldura-%04X", unsigned(ESP.getEfuseMac() >> 32) & 0xFFFF);
@@ -650,7 +670,7 @@ struct Frame : Device {
       gotIcal.clear(); gotToken.clear(); gotName.clear(); gotSsid.clear(); gotPass.clear();
     }
     save();
-    if (newNet) { { Lock l; joinSsid = cfg.ssid; joinPass = cfg.pass; } joinState = int(Link::Busy); joining = true; wantJoin = true; }
+    if (newNet) { { Lock l; joinSsid = cfg.ssid; joinPass = cfg.pass; } joinState = int(Link::Busy); wantJoin = true; joining = true; }
     return true;
   }
   void testStart() override { { Lock l; tests = TestResult(); tests.cal = tests.fr24 = Link::Busy; } wantTest = true; }
@@ -664,7 +684,7 @@ struct Frame : Device {
     ESP.restart();
   }
   std::string status() override {
-    std::string s = "Versão " FW_VERSION + std::string(otaRolledBack() ? ". A última atualização falhou e foi desfeita." : ".") + lastBoot();
+    std::string s = "Versão " FW_VERSION + std::string(otaRolledBack() ? ". A última atualização foi desfeita." : ".") + lastBoot();
     Lock l;
     return s + "\n" + info;
   }
@@ -689,4 +709,4 @@ Device &netDevice() {
   liveState = int(Link::Busy);
   return frame;
 }
-void netBegin() { xTaskCreatePinnedToCore(task, "rede", 16384, nullptr, 1, nullptr, 0); }
+void netBegin() { beatNet = beatUi = millis(); xTaskCreatePinnedToCore(task, "rede", 16384, nullptr, 1, nullptr, 0); }
