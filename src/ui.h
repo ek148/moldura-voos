@@ -8,6 +8,8 @@ struct Settings {
   std::string ssid, pass, ical, token, name;
   int bright = 80, rest = 5;                     // brilho aceso e brilho em repouso, em %; nunca apaga
   bool ready = false;                            // configuração inicial terminada
+  bool autoUpd = true;                           // procura e instala versões novas de noite
+  bool dim = false;                              // arrancou sozinha (update de noite): não acender o ecrã
 };
 struct WifiNet { std::string ssid; int bars; bool open; };
 enum class Link { Idle, Busy, Ok, Fail };

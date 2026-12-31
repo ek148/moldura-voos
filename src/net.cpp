@@ -1,3 +1,4 @@
+#include "core/night.h"
 #include "net.h"
 
 #include <Arduino.h>
@@ -29,15 +30,16 @@ struct Lock {
 };
 static Preferences prefs;
 // As duas tarefas vigiam-se uma à outra: se uma encravar, a outra reinicia a moldura.
-static std::atomic<uint32_t> beatNet, beatUi;
+static std::atomic<uint32_t> beatNet, beatUi, idleUi;
 uint32_t netBeat() { return beatNet; }
 void restartBecause(const char *why) {
   prefs.putString("motivo", why);
+  prefs.putBool("calada", true);
   delay(50);
   ESP.restart();
 }
 static std::string whyBoot;                      // motivo guardado no arranque anterior
-void uiBeat() { beatUi = millis(); }
+void uiBeat(uint32_t idleMs) { beatUi = millis(); idleUi = idleMs; }
 
 static ts_t clockNow() {
   time_t t = time(nullptr);
@@ -383,7 +385,9 @@ static bool newer(const char *a, const char *b) {
   int x = 0, y = 0, p = 0, q = 0;
   return sscanf(a, "%d.%d", &x, &y) == 2 && sscanf(b, "%d.%d", &p, &q) == 2 && (x != p ? x > p : y > q);
 }
-static const char *fetchUpdate(std::string &ver) {
+// quiet: de noite, sozinha. Não mostra nada e não repete uma versão que já teve de ser desfeita.
+// answered: o GitHub respondeu e ficou tudo tratado; não é preciso voltar a tentar hoje.
+static const char *fetchUpdate(std::string &ver, bool quiet = false, bool *answered = nullptr) {
   static std::string fail;
   auto net = [&](const char *what, int code) {
     fail = std::string("Não consegui ") + what + " (" + (code ? std::to_string(code) : netWhy) + ", " + std::to_string(int(WiFi.RSSI())) +
@@ -403,21 +407,25 @@ static const char *fetchUpdate(std::string &ver) {
   if (c != 200) return net("ver se há versão nova", c);
   int a, b;
   if (sscanf(ver.c_str(), "%d.%d", &a, &b) != 2) return "O GitHub respondeu, mas sem o número da versão. Tenta outra vez.";
+  const std::string clean = std::to_string(a) + "." + std::to_string(b);
+  if (quiet && otaRolledBack() && clean == prefs.getString("tentada", "").c_str()) { *answered = true; return "Esta versão já falhou aqui."; }
   if (!newer(ver.c_str(), FW_VERSION)) {
+    if (answered) *answered = true;
     fail = "Já tens a versão mais recente. No GitHub está a " + std::to_string(a) + "." + std::to_string(b) + ".";
     return fail.c_str();
   }
+  prefs.putString("tentada", clean.c_str());
   const char *e = nullptr;
   for (int i = 0; i < 4; i++) {
     if (i) delay(3000);
     e = otaBegin();
     if (e) return e;
     int64_t all = 0, got = 0;
-    updPct = 0;
+    if (!quiet) updPct = 0;
     c = get(base + "firmware.bin", "", [&](const char *d, int n) {
       if (!e) e = otaWrite((const uint8_t *)d, n);
       got += n;
-      if (all > 0) updPct = int(got * 100 / all);
+      if (all > 0 && !quiet) updPct = int(got * 100 / all);
       delay(1);
     }, &all);
     if (e) { otaAbort(); return e; }
@@ -432,6 +440,18 @@ static void doFetch() {
   if (e) { setUpdError(e); updPct = -1; return; }
   updPct = 101;
   delay(2500);
+  ESP.restart();
+}
+static void doNight(NightUpdate &n, ts_t now) {
+  std::string v;
+  bool answered = false;
+  const char *e = fetchUpdate(v, true, &answered);
+  n.result(now, answered || !e);
+  if (n.seen == now) prefs.putLong64("visto", now);
+  if (e) return;
+  prefs.putString("motivo", "update automático");
+  prefs.putBool("calada", true);                 // arranca com a luz de repouso
+  delay(100);
   ESP.restart();
 }
 #endif
@@ -513,6 +533,8 @@ static void task(void *) {
     web.send(302, "text/plain", "");
   });
 
+  NightUpdate nightUpd;
+  nightUpd.seen = prefs.getLong64("visto", 0);
   uint32_t joinAt = 0, lost = millis(), retry = millis(), slow = 0;
   bool served = false, hotUp = false;
   for (;; delay(portalOn || hotOn ? 5 : 50)) {
@@ -556,8 +578,8 @@ static void task(void *) {
     if (millis() - slow < 1000) continue;
     slow = millis();
     ts_t now = clockNow();
-    bool ready;
-    { Lock l; ready = active.ready; tracker.hasToken = !active.token.empty(); }
+    bool ready, autoUpd;
+    { Lock l; ready = active.ready; autoUpd = active.autoUpd; tracker.hasToken = !active.token.empty(); }
     if (!now || !ready) continue;
     if (wantRefresh.exchange(false)) tracker.refreshNow();
     if (wantAll.exchange(false)) tracker.rereadAll();
@@ -575,11 +597,17 @@ static void task(void *) {
     if (tracker.hasToken) i += "\nCréditos gastos este mês: " + std::to_string(tracker.credits) + " de " + std::to_string(tracker.cfg.monthlyCredits) + ".";
     i += tracker.hasToken ? "\nPosições: Flightradar24." : "\nPosições: adsb.lol (ODbL).";
     if (tracker.apiError) i += " Último erro: " + (tracker.apiError > 0 ? std::to_string(tracker.apiError) : std::string("de rede")) + ".";
+#ifdef UPDATE_REPO
+    if (autoUpd && nightUpd.seen) i += " Updates vistos " + dayName(nightUpd.seen, now) + " às " + hhmm(nightUpd.seen) + ".";
+#endif
     uint32_t up_ = millis() / 60000;
     i += "\nLigada há " + (up_ < 120 ? std::to_string(up_) + " min" : up_ < 2880 ? std::to_string(up_ / 60) + " h" : std::to_string(up_ / 1440) + " dias") +
          ", " + std::to_string(int(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024)) + " kB livres.";
     if (boardSlips()) i += " Ecrã acertado " + std::to_string(boardSlips()) + " vezes.";
     { Lock l; shown = v; info = i; }
+#ifdef UPDATE_REPO
+    if (up && autoUpd && nightUpd.due(now, v, idleUi / 1000, millis() / 1000)) doNight(nightUpd, now);
+#endif
   }
 }
 
@@ -610,6 +638,7 @@ struct Frame : Device {
     prefs.putInt("brilho", cfg.bright);
     prefs.putInt("repouso", cfg.rest);
     prefs.putBool("pronta", cfg.ready);
+    prefs.putBool("sozinha", cfg.autoUpd);
   }
   void setBacklight(int p) override { boardLight(p); }
   void wifiScan() override { scanDone = false; wantScan = true; }
@@ -715,6 +744,9 @@ Device &netDevice() {
   c.bright = prefs.getInt("brilho", 80);
   c.rest = prefs.getInt("repouso", 5);
   c.ready = prefs.getBool("pronta", false);
+  c.autoUpd = prefs.getBool("sozinha", true);
+  c.dim = prefs.getBool("calada", false);
+  if (c.dim) prefs.remove("calada");
   frame.touch = boardHasTouch();
   tracker.load(prefs.getString("feitos", "").c_str());
   active = c;

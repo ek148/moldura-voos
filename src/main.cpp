@@ -66,7 +66,7 @@ void loop() {
   lv_timer_handler();
   uiTick();
   boardTick();
-  uiBeat();
+  uiBeat(lv_display_get_inactive_time(nullptr));
   if (int32_t(millis() - netBeat()) > 600000) restartBecause("rede parada");  // rede encravada há 10 minutos
   if (millis() > 45000) otaConfirm();            // 45 s a trabalhar: a versão nova fica
   delay(5);

@@ -581,6 +581,13 @@ static void resetAsk(lv_event_t *e) {
 static lv_obj_t *uHow, *uRun, *uBar, *uPct, *uErr, *uBtns;
 static bool uManual = false;
 static void updateByPc(lv_event_t *) { uManual = true; uiShow(Screen::Update); }
+static lv_obj_t *uAuto;
+static const char *autoText() { return D->cfg.autoUpd ? "Sozinha: sim" : "Sozinha: não"; }
+static void autoTap(lv_event_t *) {
+  D->cfg.autoUpd = !D->cfg.autoUpd;
+  put(uAuto, autoText());
+  D->save();
+}
 static void updateBuild() {
   std::string code, err, url;
   bool busy = D->updatePct(err) >= 0;            // sem toque, a atualização começa no telemóvel
@@ -598,6 +605,9 @@ static void updateBuild() {
     uBtns = box(uHow, 216, 280, 220, 60, T.sea);
     button(uBtns, "Usar o PC", 0, 8, 200, 48, false, updateByPc);
     lv_obj_add_flag(uBtns, LV_OBJ_FLAG_HIDDEN);
+    text(uHow, "Pode fazer isto sozinha, por volta das 3 da manhã, com a moldura ligada e sem voos por perto. Não acende o ecrã.",
+         &b612_400_18, T.soft, 40, 196, 720);
+    uAuto = lv_obj_get_child(button(uHow, autoText(), 540, 288, 220, 48, false, autoTap), 0);
   } else {
   text(uHow, "1.  No PC, na mesma rede Wi-Fi, abre no browser:", &b612_400_21, T.ink, 40, 0);
   text(uHow, url, &b612_700_27, T.ink, 76, 34);
@@ -722,7 +732,11 @@ static void flightEvents() {
 }
 // Só o mapa e a lista descansam. Ao configurar, o ecrã fica aceso.
 static void light() {
-  resting = D->cfg.ready && (scr == Screen::Home || scr == Screen::List) && lv_display_get_inactive_time(nullptr) > AWAKE;
+  static uint32_t before;
+  uint32_t idle = lv_display_get_inactive_time(nullptr);
+  if (idle < before) D->cfg.dim = false;         // alguém tocou, ou o avião descolou ou aterrou
+  before = idle;
+  resting = D->cfg.ready && (scr == Screen::Home || scr == Screen::List) && (D->cfg.dim || idle > AWAKE);
   if (scr != Screen::Prefs) setLight(resting ? D->cfg.rest : D->cfg.bright);
 }
 
@@ -739,7 +753,7 @@ void uiBegin(Device &d) {
   mapImg.data_size = MW * H * 2;
   mapImg.data = reinterpret_cast<const uint8_t *>(mapOut);
   if (D->now()) { int h = lisbon(D->now()).h; night = h >= 20 || h < 8; T = night ? NIGHT : DAY; }
-  setLight(D->cfg.bright);
+  setLight(D->cfg.ready && D->cfg.dim ? D->cfg.rest : D->cfg.bright);
   uiShow(D->cfg.ready ? Screen::Home : !D->touch ? Screen::Hotspot : D->cfg.ssid.empty() ? Screen::Wifi : Screen::Phone);
 }
 
