@@ -4,5 +4,6 @@
 #include "ui.h"
 Device &netDevice();                              // lê a configuração guardada
 void netBegin();
+void restartBecause(const char *why);            // reinicia e guarda o motivo, para aparecer nas Definições
 uint32_t netBeat();                              // última vez que a tarefa de rede deu sinal de vida
 void uiBeat();                                   // o ciclo dos ecrãs dá sinal de vida

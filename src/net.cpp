@@ -31,6 +31,12 @@ static Preferences prefs;
 // As duas tarefas vigiam-se uma à outra: se uma encravar, a outra reinicia a moldura.
 static std::atomic<uint32_t> beatNet, beatUi;
 uint32_t netBeat() { return beatNet; }
+void restartBecause(const char *why) {
+  prefs.putString("motivo", why);
+  delay(50);
+  ESP.restart();
+}
+static std::string whyBoot;                      // motivo guardado no arranque anterior
 void uiBeat() { beatUi = millis(); }
 
 static ts_t clockNow() {
@@ -511,7 +517,7 @@ static void task(void *) {
   bool served = false, hotUp = false;
   for (;; delay(portalOn || hotOn ? 5 : 50)) {
     beatNet = millis();
-    if (int32_t(millis() - beatUi) > 120000) ESP.restart();
+    if (int32_t(millis() - beatUi) > 120000) restartBecause("ecrã parado");
     if (wantScan.exchange(false)) doScan();
     if (wantHot.exchange(false)) hotStart(), hotUp = true;
     if (wantJoin.exchange(false)) {
@@ -578,8 +584,11 @@ static void task(void *) {
 }
 
 // Só diz alguma coisa se o último arranque não foi normal
-static const char *lastBoot() {
+static std::string lastBoot() {
+  if (!whyBoot.empty()) return " Reiniciou sozinha: " + whyBoot + ".";
   switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return " Arrancou ao ligar à corrente.";
+    case ESP_RST_SW: return " Reiniciou depois de um update.";
     case ESP_RST_BROWNOUT: return " Reiniciou por falta de corrente.";
     case ESP_RST_PANIC: return " Reiniciou por erro do programa.";
     case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return " Reiniciou por ter bloqueado.";
@@ -695,6 +704,8 @@ static Frame frame;
 Device &netDevice() {
   mx = xSemaphoreCreateMutex();
   prefs.begin("moldura", false);
+  whyBoot = prefs.getString("motivo", "").c_str();
+  if (!whyBoot.empty()) prefs.remove("motivo");
   Settings &c = frame.cfg;
   c.ssid = prefs.getString("ssid", "").c_str();
   c.pass = prefs.getString("pass", "").c_str();

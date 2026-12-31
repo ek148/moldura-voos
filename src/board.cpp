@@ -14,7 +14,8 @@ static esp_lcd_panel_handle_t panel;
 // ---- vigia do ecrã ----
 // O ecrã lê de dois blocos de 10 linhas, que o driver enche à vez em interrupção. Se ficar um bloco atrasado,
 // aparecem restos do texto umas linhas abaixo e a contagem do driver não o nota. Aqui mede-se, em cada imagem,
-// o tempo entre o último bloco cheio e o fim do VSYNC: em passo certo são 32 linhas, atrasado são 22.
+// o tempo entre o último bloco cheio e o fim do VSYNC: em passo certo são 32 linhas, menos o tempo da cópia, que
+// cresce com a PSRAM ocupada. Enquanto passar de 22 o bloco chegou antes de fazer falta; de 22 para baixo, já não.
 static const int H_FP = 20, H_PW = 4, H_BP = 40, V_FP = 8, V_PW = 4, V_BP = 8, MHZ = 16;
 static const int LINE_NS = (800 + H_FP + H_PW + H_BP) * 1000 / MHZ;            // 54 us
 static volatile uint32_t filledAt = 0, slips = 0;
@@ -27,7 +28,7 @@ static IRAM_ATTR bool onVsync(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_ev
   uint32_t t = filledAt;
   if (t) {
     uint32_t dt = uint32_t(esp_timer_get_time()) - t;
-    if (dt < uint32_t(27 * LINE_NS / 1000) || dt > uint32_t(37 * LINE_NS / 1000)) slipped = true;
+    if (dt < uint32_t(22 * LINE_NS / 1000) || dt > uint32_t(45 * LINE_NS / 1000)) slipped = true;
   }
   return false;
 }
