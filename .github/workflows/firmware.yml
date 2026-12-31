@@ -32,6 +32,13 @@ jobs:
           "$nm" .pio/build/moldura/firmware.elf | grep -wE 'mmu_config_psram_text_segment|mmu_config_psram_rodata_segment|gdma_reset|gdma_start|gdma_append|lcd_rgb_panel_eof_handler|esp_lcd_rgb_panel_restart'
           "$nm" .pio/build/moldura/firmware.elf | grep -qw mmu_config_psram_text_segment
           ls -l .pio/build/moldura/*.bin
+      - name: Juntar tudo num ficheiro só, para placas novas (grava-se em 0x0)
+        run: |
+          pip install -q "esptool==4.8.1"
+          d=.pio/build/moldura
+          python3 -m esptool --chip esp32s3 merge_bin -o moldura-completa.bin --flash_mode dio --flash_freq 80m --flash_size 16MB \
+            0x0 $d/bootloader.bin 0x8000 $d/partitions.bin 0x10000 $d/firmware.bin
+          ls -l moldura-completa.bin
       - name: Arrancar num simulador do ESP32-S3 (se rebentar, não se publica)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -39,12 +46,7 @@ jobs:
           sudo apt-get install -y -q libsdl2-2.0-0 libslirp0 libpixman-1-0 >/dev/null || true
           u=$(gh api repos/espressif/qemu/releases --jq '[.[].assets[]|select(.name|test("xtensa.*x86_64-linux-gnu.tar.xz$"))|.browser_download_url][0]')
           if ! curl -sSfL "$u" | tar xJ -C /tmp; then echo "::warning::Simulador indisponível, arranque não testado"; exit 0; fi
-          python3 - <<'P'
-          b=bytearray(b'\xff'*(16<<20)); d='.pio/build/moldura/'
-          for o,f in((0,'bootloader.bin'),(0x8000,'partitions.bin'),(0x10000,'firmware.bin')):
-              x=open(d+f,'rb').read(); b[o:o+len(x)]=x
-          open('/tmp/flash.bin','wb').write(b)
-          P
+          python3 -c "b=bytearray(b'\xff'*(16<<20)); x=open('moldura-completa.bin','rb').read(); b[:len(x)]=x; open('/tmp/flash.bin','wb').write(b)"
           q=$(find /tmp/qemu -name qemu-system-xtensa -type f | head -1)
           timeout 100 "$q" -display none -machine esp32s3 -m 8M -global driver=ssi_psram,property=is_octal,value=true \
             -drive file=/tmp/flash.bin,if=mtd,format=raw -serial file:/tmp/ser.txt -monitor none || true
@@ -69,4 +71,4 @@ jobs:
           printf '%s' "$v" > version.txt
           cp .pio/build/moldura/firmware.{bin,elf} .
           if gh release view "v$v" >/dev/null 2>&1; then echo "A versão $v já existe"; exit 0; fi
-          gh release create "v$v" firmware.bin version.txt firmware.elf --title "Versão $v" --notes "" --target "$GITHUB_SHA"
+          gh release create "v$v" moldura-completa.bin firmware.bin version.txt firmware.elf --title "Versão $v" --notes "" --target "$GITHUB_SHA"
