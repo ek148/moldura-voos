@@ -15,7 +15,7 @@ struct NightUpdate {
     if (v.phase == Phase::Tracking || v.phase == Phase::Departing || v.phase == Phase::Landed) return false;
     for (auto &f : v.upcoming) if (f.std > now - 3600 && f.std < now + 3600) return false;
     int h = lisbon(now).h;
-    if (h >= 3 && h < 5 && now - seen > 12 * 3600) return true;
+    if (h >= 3 && h < 5 && now - seen > 3 * 3600) return true;   // uma vez por noite, mesmo que já tenha visto à tarde
     return now - seen > 26 * 3600;               // esteve desligada de noite: recupera assim que puder
   }
   void result(ts_t now, bool answered) {
